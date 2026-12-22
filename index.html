@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SB Auth Review</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">SB</span><div><h1>Auth Review</h1><p>Pre-billing carelog check from the WellSky Billing page</p></div></div>
+  <button id="resetBtn" class="btn ghost hidden" type="button">New report</button>
+</header>
+
+<main>
+  <!-- INPUT VIEW -->
+  <section id="inputView" class="card">
+    <div class="steps">
+      <p><strong>1.</strong> Open <a href="https://stonebridgesouth.clearcareonline.com/accounting/billing/" target="_blank" rel="noopener">Billing | WellSky Personal Care</a> and load the billing period you want to review.</p>
+      <p><strong>2.</strong> Copy the page HTML. For the <em>Outside Range</em> and <em>RN Carelogs</em> sections, use the helper below; it adds each auth's date range and rate to the HTML and copies it for you.</p>
+      <details class="helper">
+        <summary>Helper: copy Billing HTML with auth details</summary>
+        <ol>
+          <li>On the WellSky Billing page, press <kbd>F12</kbd> (Mac: <kbd>⌥⌘I</kbd>) and open the <strong>Console</strong> tab.</li>
+          <li>Click <strong>Copy helper</strong>, paste it into the console, and press <kbd>Enter</kbd>.</li>
+          <li>Wait for "Copied" in the console, then paste below.</li>
+        </ol>
+        <button id="copyHelper" class="btn small" type="button">Copy helper</button>
+        <span id="helperMsg" class="muted" aria-live="polite"></span>
+      </details>
+      <p><strong>3.</strong> Paste it here and run the report.</p>
+    </div>
+    <label for="htmlInput" class="sr">Billing page HTML</label>
+    <textarea id="htmlInput" spellcheck="false" placeholder="Paste the WellSky Billing page HTML here…"></textarea>
+    <div class="actions">
+      <button id="runBtn" class="btn primary" type="button">Run Report</button>
+      <span id="inputMsg" class="msg" aria-live="polite"></span>
+    </div>
+  </section>
+
+  <!-- REPORT VIEW -->
+  <section id="reportView" class="hidden">
+    <div id="summary" class="summary"></div>
+    <div id="warn" class="warn hidden"></div>
+    <div class="toggle" role="tablist" id="tabs">
+      <button type="button" role="tab" data-tab="rn" class="active">RN Carelogs <span class="count" id="c-rn"></span></button>
+      <button type="button" role="tab" data-tab="outside">Outside Range <span class="count" id="c-outside"></span></button>
+      <button type="button" role="tab" data-tab="missing">Missing Auth <span class="count" id="c-missing"></span></button>
+    </div>
+    <div id="filterWrap" class="filters"></div>
+    <div class="card table-card"><div class="table-scroll"><table id="table"></table></div></div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

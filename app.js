@@ -33,8 +33,21 @@
   await Promise.all(Array.from({ length: 6 }, worker));
   cells.forEach(c => c.setAttribute('data-auth-info', info[authId(c)] || ''));
   const html = document.documentElement.outerHTML;
-  if (typeof copy === 'function') copy(html); else await navigator.clipboard.writeText(html);
-  console.log('Copied Billing HTML with auth details (' + ids.length + ' auths). Paste it into Auth Review.');
+  window.__authReviewHTML = html;
+  const copiedMsg = () => console.log('Copied Billing HTML with auth details (' + ids.length + ' auths). Paste it into Auth Review.');
+  try { if (document.hasFocus()) { await navigator.clipboard.writeText(html); copiedMsg(); return; } } catch (e) {}
+  // Console has focus, so the page can't copy yet. Show a button on the page; clicking it gives focus and copies.
+  document.getElementById('authReviewCopyBtn')?.remove();
+  const b = document.createElement('button');
+  b.id = 'authReviewCopyBtn';
+  b.textContent = 'Copy HTML for Auth Review';
+  b.style.cssText = 'position:fixed;top:20px;right:20px;z-index:2147483647;padding:14px 22px;font:600 16px system-ui,sans-serif;color:#fff;background:#1f5eff;border:0;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.3);cursor:pointer';
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(window.__authReviewHTML); b.textContent = 'Copied! Paste into Auth Review'; b.style.background = "#12b76a"; copiedMsg(); setTimeout(() => b.remove(), 2500); }
+    catch (e) { b.textContent = 'Copy failed - see console'; console.log('Copy failed. In the console, run: copy(window.__authReviewHTML)'); }
+  };
+  document.body.appendChild(b);
+  console.log('Auth details loaded. Click the blue "Copy HTML for Auth Review" button at the top right of the page.');
 })();`;
 
   const $ = id => document.getElementById(id);

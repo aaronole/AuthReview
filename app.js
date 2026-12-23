@@ -104,11 +104,12 @@
       }
 
       var groups = {};
-      var pendingLeft = 0;
+      var pendingCarelogs = [];
+      var pendingItems = [];
       var done = 0;
       await pool(batches, 4, async function (batch) {
         var attempt = 0, j = null, lastErr = null;
-        while (attempt < 6) {
+        while (attempt < 4) {
           attempt++;
           try {
             j = await getBatch(batch);
@@ -121,8 +122,9 @@
           await sleep(1500 * attempt);
         }
         if (lastErr) { throw lastErr; }
-        if (j && ((j.pending_carelogs_ids || []).length || (j.pending_items_ids || []).length)) {
-          pendingLeft += (j.pending_carelogs_ids || []).length + (j.pending_items_ids || []).length;
+        if (j) {
+          (j.pending_carelogs_ids || []).forEach(function (x) { pendingCarelogs.push(String(x)); });
+          (j.pending_items_ids || []).forEach(function (x) { pendingItems.push(String(x)); });
         }
         done++;
         progress('Loading carelogs: ' + done + ' of ' + batches.length + ' client batches', 5 + Math.round(55 * done / batches.length));
@@ -163,7 +165,11 @@
       });
 
       progress('Building report...', 100);
-      return { groups: htmls, auths: auths, failedAuths: failed, pending: pendingLeft, from: from, to: to, origin: origin };
+      return {
+        groups: htmls, auths: auths, failedAuths: failed,
+        pendingCarelogs: pendingCarelogs, pendingItems: pendingItems,
+        from: from, to: to, origin: origin
+      };
     }
 
     async function onMsg(e) {
@@ -305,7 +311,7 @@
 
   function parseTables(tables, authLookup, range) {
     var rows = [];
-    var stats = { authMissingDetails: 0 };
+    var stats = { authMissingDetails: 0, notBillable: 0 };
     Array.prototype.forEach.call(tables, function (table) {
       var titleEl = table.querySelector('.group-title');
       var clientName = titleEl ? clean(titleEl.textContent) : '';
@@ -315,6 +321,8 @@
 
       Array.prototype.forEach.call(table.querySelectorAll('tr.carelog'), function (tr) {
         var idm = /carelog_(\d+)/.exec(tr.className);
+        var notBillable = tr.classList.contains('not-billable');
+        if (notBillable) { stats.notBillable++; }
         var cgLink = tr.querySelector('td.name a[href*="/profile/"]');
         var dateText = clean((tr.querySelector('td.date') || {}).textContent);
         var dm = /^(\d{1,2})\/(\d{1,2})\s*(.*)$/.exec(dateText);
@@ -331,6 +339,7 @@
           clientId: clientId,
           caregiver: cgLink ? clean(cgLink.textContent) : '(no caregiver)',
           carelogId: idm ? idm[1] : '',
+          notBillable: notBillable,
           date: dm ? carelogDate(+dm[1], +dm[2], range) : null,
           time: dm ? dm[3] : dateText,
           hours: Math.round((reg + ot + dot) * 10000) / 10000,
@@ -354,6 +363,8 @@
     return r.date < r.auth.from || r.date > r.auth.to;
   }
 
+  function isMissing(r) { return !r.hasAuth && !r.notBillable; }
+
   function partialIssue(r) {
     if (!r.auth) { return null; }
     var svc = r.auth.rate + ' ' + r.auth.payer;
@@ -375,7 +386,7 @@
     var rows = parsed.rows;
     var rn = rows.filter(isRN).sort(byClientDate);
     var outside = rows.filter(isOutside).sort(byClientDate);
-    var missing = rows.filter(function (r) { return !r.hasAuth; }).sort(byClientDate);
+    var missing = rows.filter(isMissing).sort(byClientDate);
     var partial = rows.filter(function (r) { return partialIssue(r); }).sort(byClientDate);
     partial.forEach(function (r) { r.issue = partialIssue(r); });
     return { rows: rows, rn: rn, outside: outside, missing: missing, partial: partial, stats: parsed.stats, meta: meta };
@@ -465,12 +476,33 @@
     ['rn', 'outside', 'missing', 'partial'].forEach(function (k) { $('panel-' + k).classList.toggle('hidden', k !== name); });
   }
 
+  function pendingWarning(rep) {
+    var ids = rep.meta.pendingCarelogs || [];
+    var items = rep.meta.pendingItems || [];
+    var out = [];
+    if (ids.length) {
+      var byId = {};
+      rep.rows.forEach(function (r) { byId[r.carelogId] = r; });
+      var links = ids.map(function (id) {
+        var r = byId[id];
+        var label = r ? r.clientName + ' \u2013 ' + r.caregiver + ' \u2013 ' + fmt(r.date) : 'Carelog ' + id;
+        return '<a href="' + esc(state.wellskyOrigin + '/carelogs/edit-carelog/' + id + '/') + '" target="_blank" rel="noopener">' + esc(label) + '</a>';
+      });
+      out.push('WellSky still lists ' + ids.length + ' carelog(s) as pending after several retries. They are usually carelogs WellSky can\u2019t finish calculating (for example a rate or pay setup problem), so re-running won\u2019t clear them. Open and check: ' + links.join(', '));
+    }
+    if (items.length) {
+      out.push('WellSky still lists ' + items.length + ' expense/mileage item(s) as pending. These aren\u2019t carelogs and don\u2019t affect this report.');
+    }
+    return out;
+  }
+
   function renderReport(rep) {
     state.report = rep;
     state.selectedRN = new Set();
     $('reportView').classList.remove('hidden');
     $('reportTitle').textContent = 'Report: ' + fmt(rep.meta.from) + ' \u2013 ' + fmt(rep.meta.to);
-    $('reportSummary').textContent = rep.rows.length + ' carelogs reviewed';
+    $('reportSummary').textContent = rep.rows.length + ' carelogs reviewed' +
+      (rep.stats.notBillable ? ' (' + rep.stats.notBillable + ' non-billable skipped for Missing Auth)' : '');
     $('openStatus').textContent = '';
 
     $('count-rn').textContent = rep.rn.length;
@@ -483,13 +515,14 @@
     $('table-partial').innerHTML = table(rep.partial, 'partial');
     renderRN();
 
+    var warnHtml = pendingWarning(rep);
     var warn = [];
-    if (rep.meta.pending) { warn.push('WellSky was still processing ' + rep.meta.pending + ' carelog(s) after several retries. Run the report again in a minute to include them.'); }
     if (rep.meta.failedAuths) { warn.push(rep.meta.failedAuths + ' auth detail request(s) failed.'); }
     if (rep.stats.authMissingDetails) { warn.push(rep.stats.authMissingDetails + ' carelog(s) have an auth but no readable auth details, so they could not be checked for RN, Outside Range, or Partial Units.'); }
     if (!rep.rows.length) { warn.push('No carelogs were found for this date range.'); }
-    $('warnings').innerHTML = warn.map(function (w) { return '<p>&#9888;&#xFE0F; ' + esc(w) + '</p>'; }).join('');
-    $('warnings').classList.toggle('hidden', !warn.length);
+    var all = warnHtml.concat(warn.map(esc));
+    $('warnings').innerHTML = all.map(function (w) { return '<p>&#9888;&#xFE0F; ' + w + '</p>'; }).join('');
+    $('warnings').classList.toggle('hidden', !all.length);
 
     showTab('rn');
     $('reportView').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -577,7 +610,7 @@
       var parsed = parseTables(tables, function (td) { return td.getAttribute('data-sbar-auth') || ''; }, range);
       $('manualStatus').textContent = '';
       state.wellskyOrigin = DEFAULT_WELLSKY;
-      renderReport(buildReport(parsed, { from: range.from, to: range.to, pending: 0, failedAuths: 0 }));
+      renderReport(buildReport(parsed, { from: range.from, to: range.to, pendingCarelogs: [], pendingItems: [], failedAuths: 0 }));
     });
   }
 
@@ -632,7 +665,11 @@
         running(false);
         $('progressWrap').classList.add('hidden');
         $('runStatus').textContent = '';
-        renderReport(buildReport(parsed, { from: currentRange.from, to: currentRange.to, pending: msg.pending || 0, failedAuths: msg.failedAuths || 0 }));
+        renderReport(buildReport(parsed, {
+          from: currentRange.from, to: currentRange.to,
+          pendingCarelogs: msg.pendingCarelogs || [], pendingItems: msg.pendingItems || [],
+          failedAuths: msg.failedAuths || 0
+        }));
       }
     });
 

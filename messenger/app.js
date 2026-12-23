@@ -7,7 +7,8 @@
   var EMBEDDED = new URLSearchParams(location.search).get('embed') === '1';
   var POOL_SIZE = 6;
   var PAGE_SIZE = 100;
-  var DEFAULT_DAYS = 7;
+  var DEFAULT_DAYS_BACK = 6;      /* default range: 6 days ago through today */
+  var AUTO_MS = 60000;            /* auto-refresh waits this long after the previous check finishes */
 
   /* WellSky tag IDs (Caregivers > Tags). */
   var AREAS = [
@@ -30,6 +31,16 @@
     { id: '38152006', name: 'Alexzandra Cruz' }
   ];
 
+  /* Automatic WellSky alerts that are hidden from conversations (matched on the message subject). */
+  var ALERT_SUBJECTS = [
+    /^cancel+ed shift\b/i,
+    /^shift cancel+ed\b/i,
+    /^clock(ed)?[\s-]*(in|out)\b/i,
+    /^missed\b.*\bclock/i,
+    /^(late|early)\b.*\bclock/i,
+    /\bfor shift scheduled at\b/i
+  ];
+
   var LIST_COLS = ['caregiver', 'rating', 'email', 'mobile', 'location', 'home', 'city', 'work', 'job', 'clients',
     'eligible-to-rehire', 'deactivation-reason', 'care-manager', 'profile-id', 'careacademy-status'];
 
@@ -38,15 +49,23 @@
   var state = {
     parentOrigin: null,
     wellskyOrigin: DEFAULT_WELLSKY,
+    bmVersion: 1,
     connected: false,
     started: false,
     caregivers: [],
     byPid: {},
     byCg: {},
-    threads: {},
+    cache: null,          /* { key, follow, fromIso, toIso, threads, loadedFull, checkedFrom } */
+    threads: {},          /* same object as cache.threads */
+    dismissed: {},        /* pid -> id of the caregiver message marked "response not needed" */
     inboxLoaded: false,
     loadingInbox: false,
+    auto: true,
+    autoTimer: null,
+    autoWaiting: false,
     activePid: null,
+    threadSig: '',
+    threadPid: null,
     inboxFilter: 'all',
     inboxSearch: '',
     areaSel: new Set(),
@@ -84,7 +103,7 @@
     function post(msg) {
       if (frame.contentWindow) { frame.contentWindow.postMessage(msg, appOrigin); }
     }
-    function hello() { post({ type: 'wsm-hello', origin: location.origin, version: 1 }); }
+    function hello() { post({ type: 'wsm-hello', origin: location.origin, version: 2 }); }
     function cleanup() {
       window.removeEventListener('message', onMsg);
       wrap.remove();
@@ -100,11 +119,42 @@
     window.__wsmCleanup = cleanup;
     frame.addEventListener('load', hello);
 
+    /* Small saved data kept on the WellSky page: the message cache stays in memory only,
+       and "response not needed" marks (caregiver ID + message ID only) use localStorage. */
+    function storeRequest(msg) {
+      var out = { type: 'wsm-store-response', id: msg.id };
+      try {
+        var key = String(msg.key || '');
+        if (key !== 'cache' && key !== 'dismissed') { throw new Error('Unknown store key.'); }
+        if (msg.type === 'wsm-store-get') {
+          if (key === 'cache') { out.data = window.__wsmMem || null; }
+          else {
+            var raw = localStorage.getItem('wsm-dismissed-v1');
+            out.data = raw ? JSON.parse(raw) : null;
+          }
+        } else if (key === 'cache') {
+          window.__wsmMem = msg.data || null;
+        } else {
+          var clean = {};
+          var n = 0;
+          var src = msg.data || {};
+          Object.keys(src).forEach(function (pid) {
+            if (n < 3000 && /^\d+$/.test(pid) && /^\d+$/.test(String(src[pid]))) { clean[pid] = String(src[pid]); n++; }
+          });
+          localStorage.setItem('wsm-dismissed-v1', JSON.stringify(clean));
+        }
+      } catch (err) {
+        out.error = String((err && err.message) || err);
+      }
+      post(out);
+    }
+
     async function onMsg(e) {
       if (e.origin !== appOrigin || e.source !== frame.contentWindow) { return; }
       var msg = e.data || {};
       if (msg.type === 'wsm-ready') { hello(); return; }
       if (msg.type === 'wsm-close') { cleanup(); return; }
+      if (msg.type === 'wsm-store-get' || msg.type === 'wsm-store-set') { storeRequest(msg); return; }
       if (msg.type !== 'wsm-request') { return; }
       var out = { type: 'wsm-response', id: msg.id };
       try {
@@ -216,29 +266,42 @@
   }
 
   /* =====================================================================
-     WellSky requests (sent through the bookmarklet in the WellSky tab)
+     Messages to and from the bookmarklet in the WellSky tab
      ===================================================================== */
   var pendingReqs = {};
   var reqSeq = 0;
 
-  function wsRequest(opts) {
+  function bridge(payload, timeoutMs) {
     return new Promise(function (resolve, reject) {
       if (!state.parentOrigin) { reject(new Error('Not connected to WellSky.')); return; }
       var id = 'm' + (++reqSeq) + '_' + Date.now();
       var timer = setTimeout(function () {
         delete pendingReqs[id];
         reject(new Error('WellSky did not respond in time.'));
-      }, 60000);
+      }, timeoutMs || 60000);
       pendingReqs[id] = function (msg) {
         clearTimeout(timer);
         delete pendingReqs[id];
         if (msg.error) { reject(new Error(msg.error)); } else { resolve(msg); }
       };
-      window.parent.postMessage({
-        type: 'wsm-request', id: id, method: opts.method, path: opts.path,
-        body: opts.body || '', pairs: opts.pairs || null
-      }, state.parentOrigin);
+      var out = { id: id };
+      Object.keys(payload).forEach(function (k) { out[k] = payload[k]; });
+      window.parent.postMessage(out, state.parentOrigin);
     });
+  }
+
+  function wsRequest(opts) {
+    return bridge({ type: 'wsm-request', method: opts.method, path: opts.path, body: opts.body || '', pairs: opts.pairs || null });
+  }
+
+  /* Saved data lives on the WellSky page (needs the updated bookmark). */
+  async function storeGet(key) {
+    if (state.bmVersion < 2) { return null; }
+    try { var r = await bridge({ type: 'wsm-store-get', key: key }, 5000); return r.data || null; } catch (e) { return null; }
+  }
+  function storeSet(key, data) {
+    if (state.bmVersion < 2) { return; }
+    bridge({ type: 'wsm-store-set', key: key, data: data }, 8000).catch(function () { });
   }
 
   /* ---------- Caregiver list ---------- */
@@ -352,6 +415,12 @@
     return p.toString();
   }
 
+  function isAlert(subject) {
+    var s = clean(subject);
+    for (var i = 0; i < ALERT_SUBJECTS.length; i++) { if (ALERT_SUBJECTS[i].test(s)) { return true; } }
+    return false;
+  }
+
   function parseActivity(row) {
     var dateCell = htmlRoot(row.date);
     var a = dateCell.querySelector('a');
@@ -359,6 +428,7 @@
     var id = (href.match(/view-email\/(\d+)/) || [])[1];
     if (!id) { return null; }
     var subject = clean(a.getAttribute('title'));
+    if (isAlert(subject)) { return null; }
     var dateText = clean(a.textContent);
 
     var root = htmlRoot(row.description);
@@ -368,13 +438,15 @@
     if (!dir) { return null; }
 
     var status = '';
-    var statusOk = false;
+    var statusKind = 'muted';
     var stateEl = root.querySelector('.tag-state');
     if (stateEl) {
-      statusOk = /delivered/i.test(stateEl.className);
+      var stateClass = String(stateEl.className || '');
       Array.prototype.forEach.call(stateEl.querySelectorAll('.tiptext'), function (t) { t.remove(); });
       status = clean(stateEl.textContent);
-      if (/delivered/i.test(status)) { statusOk = true; }
+      var probe = status + ' ' + stateClass;
+      if (/fail|bounc|undeliver|reject|error|invalid/i.test(probe)) { statusKind = 'bad'; }
+      else if (/deliver|open|read|click|sent|receiv/i.test(probe)) { statusKind = 'ok'; }
     }
 
     var relatedCount = 0;
@@ -408,8 +480,13 @@
 
     return {
       id: id, subject: subject, body: body, dir: dir, at: at,
-      createdBy: createdBy, status: status, statusOk: statusOk, relatedCount: relatedCount
+      createdBy: createdBy, status: status, statusKind: statusKind, relatedCount: relatedCount
     };
+  }
+
+  function sortMsgs(msgs) {
+    msgs.sort(function (x, y) { return (x.at ? x.at.getTime() : 0) - (y.at ? y.at.getTime() : 0) || Number(x.id) - Number(y.id); });
+    return msgs;
   }
 
   async function fetchActivity(pid, startMDY, endMDY) {
@@ -428,8 +505,14 @@
     }
     var seen = {};
     msgs = msgs.filter(function (m) { if (seen[m.id]) { return false; } seen[m.id] = 1; return true; });
-    msgs.sort(function (x, y) { return (x.at ? x.at.getTime() : 0) - (y.at ? y.at.getTime() : 0) || Number(x.id) - Number(y.id); });
-    return msgs;
+    return sortMsgs(msgs);
+  }
+
+  function mergeMsgs(oldMsgs, newMsgs) {
+    var byId = {};
+    (oldMsgs || []).forEach(function (m) { byId[m.id] = m; });
+    newMsgs.forEach(function (m) { byId[m.id] = m; });
+    return sortMsgs(Object.keys(byId).map(function (k) { return byId[k]; }));
   }
 
   /* ---------- Sending ---------- */
@@ -452,14 +535,25 @@
   }
 
   /* =====================================================================
-     Inbox
+     Inbox: cached history + incremental refresh
      ===================================================================== */
+  function todayInfo() { var d = new Date(); var iso = isoOf(d); return { iso: iso, mdy: isoToMDY(iso) }; }
+
+  /* A range that ends today is "following today": its key doesn't include the end date. */
+  function rangeKey(fromIso, toIso) { return fromIso + '|' + (toIso === todayInfo().iso ? 'today' : toIso); }
+
   function readInboxRange() {
     var f = $('inboxFrom').value;
     var t = $('inboxTo').value;
     if (!f || !t) { return { error: 'Pick both dates.' }; }
     if (f > t) { return { error: 'The From date is after the To date.' }; }
-    return { from: isoToMDY(f), to: isoToMDY(t) };
+    return { fromIso: f, toIso: t, from: isoToMDY(f), to: isoToMDY(t), follow: t === todayInfo().iso, key: rangeKey(f, t) };
+  }
+
+  function setDefaultRange() {
+    var now = new Date();
+    $('inboxTo').value = isoOf(now);
+    $('inboxFrom').value = isoOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - DEFAULT_DAYS_BACK));
   }
 
   function setInboxProgress(text, pct) {
@@ -467,47 +561,148 @@
     $('inboxProgressText').textContent = text;
     $('inboxBar').style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
   }
+  function setInboxStatus(text) { $('inboxStatus').textContent = text; }
 
-  async function loadInbox() {
-    if (state.loadingInbox) { return; }
-    var range = readInboxRange();
-    if (range.error) { $('inboxStatus').textContent = range.error; return; }
-    state.loadingInbox = true;
-    $('checkBtn').disabled = true;
-    $('checkBtn').textContent = 'Checking...';
-    $('inboxStatus').textContent = '';
-    var pids = state.caregivers.map(function (c) { return c.pid; });
-    var threads = {};
-    var done = 0;
-    var failed = 0;
-    setInboxProgress('Checking messages: 0 of ' + pids.length + ' caregivers', 1);
-    await pool(pids, POOL_SIZE, async function (pid) {
-      try {
-        threads[pid] = await fetchActivity(pid, range.from, range.to);
-      } catch (e) {
-        failed++;
-      }
-      done++;
-      setInboxProgress('Checking messages: ' + done + ' of ' + pids.length + ' caregivers', Math.round(100 * done / pids.length));
-    });
-    state.threads = threads;
-    state.inboxLoaded = true;
-    state.loadingInbox = false;
-    $('checkBtn').disabled = false;
-    $('checkBtn').textContent = 'Check messages';
-    $('inboxProgress').classList.add('hidden');
-    var now = new Date();
-    $('inboxStatus').textContent = 'Checked ' + range.from + ' to ' + range.to + ' at ' + fmtTime(now) + '.' +
-      (failed ? ' ' + plural(failed, 'caregiver') + ' could not be checked; click Check messages to try again.' : '');
-    renderInbox();
-    if (state.activePid) { renderThread(); }
+  function saveCache() {
+    if (state.cache) { storeSet('cache', state.cache); }
   }
 
+  function scheduleAuto() {
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
+    if (state.auto && state.inboxLoaded) { state.autoTimer = setTimeout(autoTick, AUTO_MS); }
+  }
+
+  async function autoTick() {
+    state.autoTimer = null;
+    if (!state.auto || !state.inboxLoaded) { return; }
+    if (state.loadingInbox) { scheduleAuto(); return; }
+    if (document.hidden) { state.autoWaiting = true; return; }
+    await refreshInbox({ auto: true });
+  }
+
+  async function refreshInbox(opts) {
+    try { await doRefresh(opts || {}); } finally { scheduleAuto(); }
+  }
+
+  async function doRefresh(opts) {
+    if (state.loadingInbox || !state.caregivers.length) { return; }
+    var cache = state.cache;
+    var want = readInboxRange();
+    var mode;
+    if (opts.auto) {
+      if (!cache || !cache.follow) { return; }
+      mode = 'inc';
+    } else {
+      if (want.error) { setInboxStatus(want.error); return; }
+      mode = (!cache || opts.full || cache.key !== want.key) ? 'full' : 'inc';
+      if (mode === 'inc' && !cache.follow) {
+        setInboxStatus('This date range ends before today, so there is nothing newer to check. Use Full refresh to re-check it.');
+        return;
+      }
+    }
+
+    var started = Date.now();
+    var today = todayInfo();
+    var pids = state.caregivers.map(function (c) { return c.pid; });
+    var failed = 0;
+    var done = 0;
+
+    state.loadingInbox = true;
+    $('checkBtn').disabled = true;
+    $('fullBtn').disabled = true;
+    $('checkBtn').textContent = 'Refreshing...';
+
+    try {
+      if (mode === 'full') {
+        var fresh = { key: want.key, follow: want.follow, fromIso: want.fromIso, toIso: want.toIso, threads: {}, loadedFull: {}, checkedFrom: today.mdy };
+        var sameRange = !!(cache && cache.key === want.key);
+        setInboxProgress('Checking messages: 0 of ' + pids.length + ' caregivers', 1);
+        setInboxStatus('');
+        await pool(pids, POOL_SIZE, async function (pid) {
+          try {
+            fresh.threads[pid] = await fetchActivity(pid, want.from, want.to);
+            fresh.loadedFull[pid] = true;
+          } catch (e) {
+            failed++;
+            if (sameRange && cache.threads[pid]) { fresh.threads[pid] = cache.threads[pid]; }
+          }
+          done++;
+          setInboxProgress('Checking messages: ' + done + ' of ' + pids.length + ' caregivers', Math.round(100 * done / pids.length));
+        });
+        if (failed === pids.length) { throw new Error('Could not reach WellSky.'); }
+        state.cache = fresh;
+      } else {
+        if (cache.toIso !== today.iso) {
+          if ($('inboxTo').value === cache.toIso) { $('inboxTo').value = today.iso; }
+          cache.toIso = today.iso;
+        }
+        setInboxStatus('Checking for new messages...');
+        var updates = {};
+        await pool(pids, POOL_SIZE, async function (pid) {
+          try {
+            var full = !cache.loadedFull[pid];
+            var msgs = await fetchActivity(pid, full ? isoToMDY(cache.fromIso) : cache.checkedFrom, today.mdy);
+            updates[pid] = { msgs: msgs, full: full };
+          } catch (e) { failed++; }
+        });
+        if (failed === pids.length) { throw new Error('Could not reach WellSky.'); }
+        Object.keys(updates).forEach(function (pid) {
+          var u = updates[pid];
+          cache.threads[pid] = u.full ? u.msgs : mergeMsgs(cache.threads[pid], u.msgs);
+          if (u.full) { cache.loadedFull[pid] = true; }
+        });
+        if (!failed) { cache.checkedFrom = today.mdy; }
+      }
+
+      state.threads = state.cache.threads;
+      state.inboxLoaded = true;
+      $('inboxProgress').classList.add('hidden');
+      var secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+      var c2 = state.cache;
+      setInboxStatus('Updated ' + fmtTime(new Date()) + ' (' + secs + 's) \u00B7 showing ' + isoToMDY(c2.fromIso) + ' to ' + (c2.follow ? 'today' : isoToMDY(c2.toIso)) +
+        (state.auto && c2.follow ? ' \u00B7 checking again about a minute after each update' : '') +
+        (failed ? ' \u00B7 ' + plural(failed, 'caregiver') + ' could not be checked and will be retried' : '') +
+        (state.bmVersion < 2 ? ' \u00B7 Update your WS Messenger bookmark (see the setup page) to keep messages and marks when you close this window.' : ''));
+      renderInbox();
+      if (state.activePid) { renderThread(); }
+      saveCache();
+    } catch (err) {
+      $('inboxProgress').classList.add('hidden');
+      setInboxStatus((err && err.message) || 'Something went wrong.');
+    } finally {
+      state.loadingInbox = false;
+      $('checkBtn').disabled = false;
+      $('fullBtn').disabled = false;
+      $('checkBtn').textContent = 'Refresh';
+    }
+  }
+
+  /* ---------- Conversation state ---------- */
   function lastMsg(pid) {
     var t = state.threads[pid];
     return t && t.length ? t[t.length - 1] : null;
   }
-  function needsReply(pid) { var m = lastMsg(pid); return !!(m && m.dir === 'in'); }
+  function lastIn(pid) { var m = lastMsg(pid); return m && m.dir === 'in' ? m : null; }
+  function isDismissed(pid) { var m = lastIn(pid); return !!(m && state.dismissed[pid] === m.id); }
+  function needsReply(pid) { var m = lastIn(pid); return !!(m && state.dismissed[pid] !== m.id); }
+
+  function saveDismissed() {
+    var keep = {};
+    Object.keys(state.dismissed).forEach(function (pid) { if (state.byPid[pid]) { keep[pid] = state.dismissed[pid]; } });
+    state.dismissed = keep;
+    storeSet('dismissed', keep);
+  }
+
+  function toggleDismiss() {
+    var pid = state.activePid;
+    var m = lastIn(pid);
+    if (!pid || !m) { return; }
+    if (state.dismissed[pid] === m.id) { delete state.dismissed[pid]; } else { state.dismissed[pid] = m.id; }
+    saveDismissed();
+    renderInbox();
+    updateThreadHeader();
+  }
 
   function renderInbox() {
     var list = $('convoList');
@@ -527,7 +722,7 @@
     });
 
     if (!state.inboxLoaded) {
-      list.appendChild(el('p', { class: 'empty', text: state.loadingInbox ? 'Checking messages...' : 'Click Check messages to load conversations.' }));
+      list.appendChild(el('p', { class: 'empty', text: state.loadingInbox ? 'Checking messages...' : 'Click Refresh to load conversations.' }));
     } else if (!shown.length && !q) {
       list.appendChild(el('p', { class: 'empty', text: state.inboxFilter === 'reply' ? 'Nothing needs a reply.' : 'No messages in this date range.' }));
     }
@@ -561,6 +756,7 @@
       el('span', { class: 'convo-snippet', text: snippet }),
       el('span', { class: 'convo-tags' }, [
         reply ? el('span', { class: 'pill pill-warn', text: 'Needs reply' }) : null,
+        isDismissed(c.pid) ? el('span', { class: 'pill pill-muted', text: 'No reply needed' }) : null,
         el('span', { class: 'pill pill-muted', text: areaLabel(c.area) }),
         c.rn ? el('span', { class: 'pill pill-muted', text: 'RN' }) : null
       ])
@@ -575,15 +771,24 @@
     if (!state.threads[pid]) { await refreshThread(); }
   }
 
+  function cacheRangeMDY() {
+    var c = state.cache;
+    if (c) { return { from: isoToMDY(c.fromIso), to: c.follow ? todayInfo().mdy : isoToMDY(c.toIso) }; }
+    var r = readInboxRange();
+    return r.error ? null : { from: r.from, to: r.to };
+  }
+
   async function refreshThread() {
     var pid = state.activePid;
     if (!pid) { return; }
-    var range = readInboxRange();
-    if (range.error) { $('replyStatus').textContent = range.error; return; }
+    var range = cacheRangeMDY();
+    if (!range) { $('replyStatus').textContent = 'Pick both dates.'; return; }
     $('threadRefresh').disabled = true;
     $('threadRefresh').textContent = 'Refreshing...';
     try {
       state.threads[pid] = await fetchActivity(pid, range.from, range.to);
+      if (state.cache) { state.cache.loadedFull[pid] = true; }
+      saveCache();
     } catch (e) {
       $('replyStatus').textContent = 'Could not load messages: ' + e.message;
     }
@@ -591,6 +796,14 @@
     $('threadRefresh').textContent = 'Refresh';
     if (state.activePid === pid) { renderThread(); }
     renderInbox();
+  }
+
+  function updateThreadHeader() {
+    var pid = state.activePid;
+    var m = pid ? lastIn(pid) : null;
+    var btn = $('threadDismiss');
+    btn.classList.toggle('hidden', !m);
+    if (m) { btn.textContent = state.dismissed[pid] === m.id ? 'Needs reply again' : 'Response not needed'; }
   }
 
   function renderThread() {
@@ -606,33 +819,42 @@
     $('threadSub').textContent = sub.join(' \u00B7 ');
     $('threadOpen').setAttribute('href', state.wellskyOrigin + '/caregivers/' + c.cg + '/');
     $('threadOpen').classList.toggle('hidden', !c.cg);
+    updateThreadHeader();
 
-    var box = $('threadMsgs');
-    clear(box);
-    if (!c.textable) {
-      box.appendChild(el('p', { class: 'notice', text: 'WellSky shows this mobile number as plain text instead of a text link, so this caregiver may not be able to receive texts.' }));
-    }
     var msgs = state.threads[c.pid];
-    if (!msgs) {
-      box.appendChild(el('p', { class: 'empty', text: 'Loading messages...' }));
-    } else if (!msgs.length) {
-      box.appendChild(el('p', { class: 'empty', text: 'No messages in this date range.' }));
-    } else {
-      msgs.forEach(function (m) {
-        var meta = [fmtTime(m.at)];
-        if (m.dir === 'out' && m.createdBy) { meta.push(m.createdBy); }
-        box.appendChild(el('div', { class: 'bubble ' + m.dir }, [
-          m.relatedCount > 1 ? el('span', { class: 'bubble-group', text: 'Group message \u00B7 ' + plural(m.relatedCount, 'recipient') }) : null,
-          m.subject ? el('span', { class: 'bubble-subject', text: m.subject }) : null,
-          el('span', { class: 'bubble-body', text: m.body || '(no text)' }),
-          el('span', { class: 'bubble-meta' }, [
-            meta.join(' \u00B7 '),
-            m.dir === 'out' && m.status ? el('span', { class: 'pill ' + (m.statusOk ? 'pill-ok' : 'pill-bad'), text: m.status }) : null
-          ])
-        ]));
-      });
+    var sig = c.pid + '|' + (c.textable ? 1 : 0) + '|' + (msgs ? msgs.map(function (m) { return m.id + ':' + m.status; }).join(',') : 'loading');
+    if (sig !== state.threadSig) {
+      var box = $('threadMsgs');
+      var samePid = state.threadPid === c.pid;
+      var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      var prevTop = box.scrollTop;
+      clear(box);
+      if (!c.textable) {
+        box.appendChild(el('p', { class: 'notice', text: 'WellSky shows this mobile number as plain text instead of a text link, so this caregiver may not be able to receive texts.' }));
+      }
+      if (!msgs) {
+        box.appendChild(el('p', { class: 'empty', text: 'Loading messages...' }));
+      } else if (!msgs.length) {
+        box.appendChild(el('p', { class: 'empty', text: 'No messages in this date range.' }));
+      } else {
+        msgs.forEach(function (m) {
+          var meta = [fmtTime(m.at)];
+          if (m.dir === 'out' && m.createdBy) { meta.push(m.createdBy); }
+          box.appendChild(el('div', { class: 'bubble ' + m.dir }, [
+            m.relatedCount > 1 ? el('span', { class: 'bubble-group', text: 'Group message \u00B7 ' + plural(m.relatedCount, 'recipient') }) : null,
+            m.subject ? el('span', { class: 'bubble-subject', text: m.subject }) : null,
+            el('span', { class: 'bubble-body', text: m.body || '(no text)' }),
+            el('span', { class: 'bubble-meta' }, [
+              meta.join(' \u00B7 '),
+              m.dir === 'out' && m.status ? el('span', { class: 'pill pill-' + m.statusKind, text: m.status }) : null
+            ])
+          ]));
+        });
+      }
+      if (!samePid || nearBottom) { box.scrollTop = box.scrollHeight; } else { box.scrollTop = prevTop; }
+      state.threadSig = sig;
+      state.threadPid = c.pid;
     }
-    box.scrollTop = box.scrollHeight;
 
     if (!$('replySubject').value || $('replySubject').getAttribute('data-for') !== c.pid) {
       var lastOut = (msgs || []).filter(function (m) { return m.dir === 'out' && m.subject; }).pop();
@@ -876,8 +1098,20 @@
     var dl = $('clientList');
     clientNames().forEach(function (n) { dl.appendChild(el('option', { value: n })); });
     renderCompose();
+
+    state.dismissed = (await storeGet('dismissed')) || {};
+
+    /* Reuse messages saved from an earlier window on this WellSky page, if they cover the same range. */
+    var saved = await storeGet('cache');
+    var want = readInboxRange();
+    if (saved && !want.error && saved.key === want.key && saved.threads && typeof saved.threads === 'object' && saved.loadedFull && saved.checkedFrom) {
+      state.cache = saved;
+      state.threads = saved.threads;
+      state.inboxLoaded = true;
+      setInboxStatus('Showing saved messages. Checking for new ones...');
+    }
     renderInbox();
-    loadInbox();
+    refreshInbox({});
   }
 
   function wireEmbedded() {
@@ -886,9 +1120,7 @@
     $('connectView').classList.remove('hidden');
     $('closeBtn').classList.remove('hidden');
 
-    var today = new Date();
-    $('inboxTo').value = isoOf(today);
-    $('inboxFrom').value = isoOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DEFAULT_DAYS - 1)));
+    setDefaultRange();
     $('teamNote').textContent = 'Replies are emailed to the scheduling team: ' + REPLY_TO.map(function (r) { return r.name; }).join(', ') + '.';
     $('replyTeam').textContent = 'Replies are emailed to the scheduling team (' + REPLY_TO.length + ').';
 
@@ -902,9 +1134,18 @@
         renderInbox();
       });
     });
-    $('checkBtn').addEventListener('click', loadInbox);
+    $('checkBtn').addEventListener('click', function () { refreshInbox({}); });
+    $('fullBtn').addEventListener('click', function () { refreshInbox({ full: true }); });
+    $('autoToggle').addEventListener('change', function () {
+      state.auto = $('autoToggle').checked;
+      if (state.auto) { scheduleAuto(); } else { clearTimeout(state.autoTimer); state.autoTimer = null; }
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && state.autoWaiting) { state.autoWaiting = false; autoTick(); }
+    });
     $('convoSearch').addEventListener('input', function () { state.inboxSearch = $('convoSearch').value.trim(); renderInbox(); });
     $('threadRefresh').addEventListener('click', refreshThread);
+    $('threadDismiss').addEventListener('click', toggleDismiss);
     $('replySubject').addEventListener('input', updateReplyUI);
     $('replyText').addEventListener('input', updateReplyUI);
     $('replySend').addEventListener('click', sendReply);
@@ -945,12 +1186,13 @@
         if (!/^https:\/\/[a-z0-9-]+\.clearcareonline\.com$/i.test(e.origin)) { return; }
         state.parentOrigin = e.origin;
         state.wellskyOrigin = e.origin;
+        state.bmVersion = Number(msg.version) || 1;
         state.connected = true;
         start();
         return;
       }
       if (e.origin !== state.parentOrigin) { return; }
-      if (msg.type === 'wsm-response') {
+      if (msg.type === 'wsm-response' || msg.type === 'wsm-store-response') {
         var handler = pendingReqs[msg.id];
         if (handler) { handler(msg); }
       }

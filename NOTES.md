@@ -142,6 +142,14 @@ Bookmarklet code only changes when the bookmarklet function changes; app.js upda
 - Auto-refresh waits about a minute after each check finishes; it pauses in a background tab.
 - "Response not needed" mark is per browser (not shared) and clears automatically when the caregiver texts again.
 - "Opened" / "Delivered" / "Read" statuses are green; only failed/bounced-type statuses are red.
+- - Auto-refresh is always on (no toggle). It pauses while the tab is hidden and catches up when the tab is visible.
+- Long messages split: WellSky cuts texts off around 160 characters (sometimes a few early), so a message splits at 145 including
+  "Subject: " (SMS_LIMIT 160 - SPLIT_MARGIN 15 in messenger/app.js; the 160 is an assumption). Splits happen at spaces where possible, parts send one at a time
+  1.5 s apart with the same subject, and sending stops at the first part WellSky does not confirm.
+- "Arya Caregiver" (compliance bot) is left out of the New Message list via HIDDEN_FROM_COMPOSE; she still appears in Inbox search.
+- Bookmarklet v3 changes the tab title/icon while open (restored on close) and sends a read-only keep-alive request
+  (/search/profiles, q=zzzz) every 4 minutes so WellSky doesn't time out a background tab. Whether WellSky counts it as activity is unconfirmed;
+  Safari may ignore the icon change, and browsers can freeze background tabs.
 
 ## Open questions
 - Does a plain-text mobile number really mean WellSky can't text it?

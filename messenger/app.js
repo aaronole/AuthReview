@@ -613,9 +613,7 @@
     Array.prototype.forEach.call(root.querySelectorAll('.smaller'), function (s) {
       var t = clean(s.textContent);
       if (/^related to:/i.test(t)) {
-        relatedCount += s.querySelectorAll('a').length;
-        var o = t.match(/and (\d+) others?/i);
-        if (o) { relatedCount += Number(o[1]); }
+        return;   /* "Related to" is only WellSky's internal tagging (e.g. which client a text was about), not a group */
       } else {
         var c = t.match(/created by (.+?) on ([a-z]{3})[a-z]* (\d{1,2}), (\d{4}) (\d{1,2}):(\d{2}) ?(am|pm)/i);
         if (c) {
@@ -1021,7 +1019,6 @@
           var meta = [fmtTime(m.at)];
           if (m.dir === 'out' && m.createdBy) { meta.push(m.createdBy); }
           box.appendChild(el('div', { class: 'bubble ' + m.dir }, [
-            m.relatedCount > 1 ? el('span', { class: 'bubble-group', text: 'Group message \u00B7 ' + plural(m.relatedCount, 'recipient') }) : null,
             m.subject ? el('span', { class: 'bubble-subject', text: m.subject }) : null,
             el('span', { class: 'bubble-body', text: m.body || '(no text)' }),
             el('span', { class: 'bubble-meta' }, [

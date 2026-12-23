@@ -25,26 +25,43 @@ textarea.msg-text {
   line-height: 1.45;
 }
 #massText { min-height: 140px; }
+#replyText { min-height: 62px; }
 
 .group-label { margin: 6px 0 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
 .filter-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 4px 0 6px; }
 .chips-tight { margin: 10px 0; }
 .card > .field { margin-bottom: 12px; }
 
-/* ---------- Inbox controls ---------- */
-.run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* ---------- Tabs row: tabs on the left, date range + refresh on the right (Inbox only) ---------- */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.toolbar .tabs { align-self: auto; }
+.inbox-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.field-inline { flex-direction: row; align-items: center; gap: 8px; }
+.inbox-tools input[type="date"] { min-width: 0; width: 148px; padding: 6px 10px; font-size: 14px; }
+.inbox-tools .btn { padding: 8px 16px; }
 .session-bad { color: var(--bad); font-weight: 600; }
+
+/* One slim line for status, session check, and loading progress */
+.inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; }
+.inbox-meta .hint { margin: 0; font-size: 12.5px; }
+.inbox-meta .progress-wrap { margin: 0; display: flex; align-items: center; gap: 10px; }
+.inbox-meta .progress { width: 160px; height: 8px; }
+.inbox-meta .progress-text { margin: 0; font-size: 12.5px; }
 
 /* ---------- Inbox ---------- */
 .inbox-grid {
   display: grid;
   grid-template-columns: minmax(260px, 360px) 1fr;
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
 }
-.convo-card { padding: 14px; }
+.convo-card { padding: 14px; display: flex; flex-direction: column; min-height: 0; }
 .convo-list {
-  max-height: 64vh;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
   margin: 0 -6px;
   padding: 0 6px;
@@ -81,16 +98,17 @@ textarea.msg-text {
 }
 .convo-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 
-.thread-card { padding: 0; overflow: hidden; }
-.thread-card > .empty { padding: 60px 24px; }
-.thread-view { display: flex; flex-direction: column; }
+.thread-card { padding: 0; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.thread-card > .empty { margin: auto; padding: 60px 24px; }
+.thread-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .thread-head {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
-  padding: 16px 20px 12px;
+  padding: 14px 20px 10px;
   border-bottom: 1px solid var(--border);
 }
 .thread-title h2 { margin: 0; }
@@ -99,10 +117,10 @@ textarea.msg-text {
 .thread-msgs {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
   gap: 10px;
   padding: 16px 20px;
-  min-height: 200px;
-  max-height: 46vh;
+  min-height: 90px;
   overflow-y: auto;
   background: var(--surface-2);
 }
@@ -137,9 +155,11 @@ textarea.msg-text {
 .bubble.out .pill-ok,
 .bubble.out .pill-muted { background: rgba(255, 255, 255, .2); color: #fff; }
 
-.reply-box { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px 18px; border-top: 1px solid var(--border); }
-.reply-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-.reply-actions .hint { margin: 0; }
+.reply-box { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 20px 14px; border-top: 1px solid var(--border); }
+.reply-box .status-line { margin: 0; }
+.reply-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.reply-hints { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.reply-hints .hint { margin: 0; }
 
 /* ---------- Split message preview ---------- */
 .split-preview {
@@ -153,6 +173,7 @@ textarea.msg-text {
   border: 1px solid var(--warn-border);
   color: var(--warn-text);
 }
+.reply-box .split-preview { max-height: 16vh; min-height: 70px; overflow-y: auto; margin: 0; padding: 8px 10px; gap: 6px; }
 .split-title { margin: 0; font-size: 13.5px; font-weight: 700; }
 .split-part {
   display: flex;
@@ -173,9 +194,40 @@ textarea.msg-text {
 .recip-wrap td:nth-child(5) { min-width: 160px; }
 .recip-wrap .pill { margin-right: 4px; }
 
+/* ---------- Inside WellSky: the Inbox tab fits the window, only the lists scroll ---------- */
+body.embedded { height: 100vh; overflow: hidden; }
+body.embedded .app { height: 100%; display: flex; flex-direction: column; }
+body.embedded .topbar { position: relative; flex: none; }
+body.embedded .content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  max-width: none;
+  margin: 0;
+  padding: 16px max(24px, calc((100% - 1232px) / 2)) 16px;
+}
+body.embedded #appView { flex: none; }
+body.embedded #appView.fit { flex: 1 1 0; min-height: 460px; }
+body.embedded #appView.fit #panel-inbox { flex: 1 1 0; min-height: 0; gap: 8px; }
+
+/* Short windows: slimmer header so the Inbox still fits */
+@media (max-height: 780px) {
+  body.embedded .topbar { padding-top: 8px; padding-bottom: 8px; }
+  body.embedded .brand-logo { width: 36px; height: 36px; }
+  body.embedded .brand-sub { display: none; }
+  body.embedded .content { padding-top: 10px; padding-bottom: 10px; }
+  .thread-head { padding-top: 10px; padding-bottom: 8px; }
+  .reply-box { padding-top: 10px; padding-bottom: 10px; gap: 6px; }
+}
+
 @media (max-width: 860px) {
-  .inbox-grid { grid-template-columns: 1fr; }
-  .convo-list { max-height: 34vh; }
-  .thread-msgs { max-height: 50vh; }
+  .inbox-tools { justify-content: flex-start; }
+  body.embedded #appView.fit { flex: none; min-height: 0; }
+  body.embedded #appView.fit #panel-inbox { flex: none; }
+  .inbox-grid { grid-template-columns: 1fr; grid-template-rows: none; flex: none; }
+  .convo-card { min-height: 0; }
+  .convo-list { flex: none; max-height: 34vh; }
+  .thread-card { min-height: 0; }
+  .thread-msgs { flex: none; max-height: 50vh; }
   .bubble { max-width: 90%; }
 }

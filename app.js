@@ -733,7 +733,7 @@
       if (!r.carelogId) { return; }
       var it = map[r.carelogId];
       if (!it) {
-        it = { key: r.carelogId, row: r, kinds: {}, options: [], choice: '', checked: false, state: 'pending', message: '', form: null };
+        it = { key: r.carelogId, row: r, kinds: {}, options: [], choice: '', checked: false, state: 'pending', message: '', form: null, result: null };
         map[r.carelogId] = it;
         list.push(it);
       }
@@ -782,6 +782,12 @@
 
   function selectedFixes() {
     return (state.fixes || []).filter(function (it) { return it.checked && isSelectable(it); });
+  }
+
+  function findFix(key) {
+    var list = state.fixes || [];
+    for (var i = 0; i < list.length; i++) { if (list[i].key === key) { return list[i]; } }
+    return null;
   }
 
   async function prepareItem(it) {
@@ -1030,4 +1036,339 @@
       it.options.forEach(function (o) { if (o.id === it.choice) { sel = o; } });
       if (sel) { return esc(current) + ' &rarr; <strong>' + esc(sel.label) + '</strong>'; }
     }
-    var opts = '<option value="">Choose an auth&hellip;</option
+    var opts = '<option value="">Choose an auth&hellip;</option>' + it.options.map(function (o) {
+      return '<option value="' + esc(o.id) + '"' + (o.id === it.choice ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+    }).join('');
+    var dis = (state.applying || state.preparing || it.state !== 'ready') ? ' disabled' : '';
+    return esc(current) + ' &rarr; <select class="fix-select" data-key="' + esc(it.key) + '" aria-label="Choose auth"' + dis + '>' + opts + '</select>';
+  }
+
+  function hoursFixCell(it) {
+    if (!it.form) { return esc(hrs(it.row.hours)); }
+    var cur = hrs(Number(it.form.currentHours));
+    if (it.state === 'done' && it.result) {
+      return it.result.hoursBefore !== it.result.hoursAfter
+        ? esc(hrs(Number(it.result.hoursBefore))) + ' &rarr; <strong>' + esc(hrs(Number(it.result.hoursAfter))) + '</strong>'
+        : esc(cur);
+    }
+    if (!it.needsHours) { return esc(cur) + ' <span class="muted">(keep)</span>'; }
+    var plan = planFor(it);
+    if (plan.hoursStr) { return esc(cur) + ' &rarr; <strong>' + esc(plan.hoursStr) + '</strong>'; }
+    if (plan.already || plan.noop) { return esc(cur) + ' <span class="muted">(already correct)</span>'; }
+    return esc(cur) + ' &rarr; ?';
+  }
+
+  function pill(kind, text) { return '<span class="pill pill-' + kind + ' pill-wrap">' + esc(text) + '</span>'; }
+
+  function statusPill(it) {
+    switch (it.state) {
+      case 'loading': return pill('muted', 'Loading\u2026');
+      case 'blocked': return pill('bad', it.message);
+      case 'saving': return pill('warn', 'Saving\u2026');
+      case 'done': return pill('ok', 'Verified \u2713');
+      case 'failed': return pill('bad', 'Failed: ' + it.message);
+      case 'skipped': return pill('muted', 'Not attempted');
+      case 'ready':
+        var p = planFor(it);
+        if (p.noop) { return pill('muted', 'Already correct'); }
+        if (p.error) { return pill('warn', p.error); }
+        return pill('ok', 'Ready');
+      default: return pill('muted', '\u2014');
+    }
+  }
+
+  function fixTable(items) {
+    if (!items.length) { return '<div class="empty">No carelogs need fixes. &#x1F389;</div>'; }
+    var head = ['<span class="sr-only">Select</span>', 'Client', 'Caregiver', 'Date', 'Time', 'Issue', 'Auth', 'Bill Hours', 'Status'];
+    var busy = state.applying || state.preparing;
+    var body = items.map(function (it) {
+      var r = it.row;
+      var sel = isSelectable(it);
+      var cb = '<input type="checkbox" class="fix-check" data-key="' + esc(it.key) + '"' +
+        (it.checked && sel ? ' checked' : '') + (sel && !busy ? '' : ' disabled') +
+        ' aria-label="Select carelog for ' + esc(r.clientName) + ' on ' + esc(fmt(r.date)) + '">';
+      var cells = [cb, esc(r.clientName), esc(r.caregiver), esc(fmt(r.date)), esc(r.time), esc(issueText(it)), authFixCell(it), hoursFixCell(it), statusPill(it)];
+      return '<tr class="state-' + it.state + '">' + cells.map(function (c, i) {
+        return '<td' + (i === 0 ? ' class="col-check"' : (i === 3 || i === 7 ? ' class="nowrap"' : '')) + '>' + c + '</td>';
+      }).join('') + '</tr>';
+    }).join('');
+    return '<table class="report fix-table"><thead><tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') +
+      '</tr></thead><tbody>' + body + '</tbody></table>';
+  }
+
+  function updateApplyBtn() {
+    var n = selectedFixes().length;
+    var busy = state.applying || state.preparing;
+    $('applyBtn').textContent = 'Apply selected (' + n + ')';
+    $('applyBtn').disabled = busy || n === 0 || !$('confirmBar').classList.contains('hidden');
+    $('selectAll').disabled = busy;
+    $('selectNone').disabled = busy;
+    $('stopBtn').classList.toggle('hidden', !state.applying);
+  }
+
+  function renderFix() {
+    if (!state.report) { return; }
+    var cands = state.fixes || fixCandidates();
+    $('count-fix').textContent = cands.length;
+
+    var notice = '';
+    if (!EMBEDDED) { notice = 'Fixes can only be applied when SB Auth Review is opened with the bookmarklet inside WellSky.'; }
+    else if (state.bmVersion < BOOKMARKLET_VERSION) { notice = 'Your SB Auth Review bookmark is out of date. Re-install it from the SB Auth Review page to apply fixes.'; }
+    $('fixNotice').textContent = notice;
+    $('fixNotice').classList.toggle('hidden', !notice);
+
+    $('prepareBtn').disabled = !!notice || state.preparing || state.applying || !cands.length;
+    $('prepareBtn').textContent = state.fixes ? 'Prepare fixes again' : 'Prepare fixes';
+
+    if (!state.fixes) {
+      $('table-fix').innerHTML = cands.length
+        ? '<div class="empty">' + cands.length + ' carelog' + (cands.length === 1 ? '' : 's') + ' can be reviewed for fixes. Click <strong>Prepare fixes</strong> to load the proposed changes. Nothing is saved yet.</div>'
+        : '<div class="empty">No carelogs need fixes. &#x1F389;</div>';
+      $('applyBar').classList.add('hidden');
+      return;
+    }
+    $('table-fix').innerHTML = fixTable(state.fixes);
+    $('applyBar').classList.toggle('hidden', state.preparing);
+    updateApplyBtn();
+  }
+
+  /* =====================================================================
+     Clipboard
+     ===================================================================== */
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch (e) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  function bookmarkletCode() {
+    return 'javascript:' + encodeURIComponent('(' + sbarBookmarklet.toString() + ')(' + JSON.stringify(APP_URL) + ');void 0;');
+  }
+
+  /* =====================================================================
+     Wiring
+     ===================================================================== */
+  function wireCommon() {
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
+      t.addEventListener('click', function () { showTab(t.getAttribute('data-tab')); });
+    });
+
+    $('rnChips').addEventListener('click', function (e) {
+      var chip = e.target.closest('.chip');
+      if (!chip) { return; }
+      if (state.applying || state.preparing) { return; }
+      var cg = chip.getAttribute('data-cg');
+      if (!cg) { state.selectedRN.clear(); }
+      else if (state.selectedRN.has(cg)) { state.selectedRN.delete(cg); }
+      else { state.selectedRN.add(cg); }
+      if (state.fixes) {
+        state.fixes = null;
+        $('confirmBar').classList.add('hidden');
+        $('fixStatus').textContent = 'Caregiver selection changed. Click Prepare fixes to reload the proposed changes.';
+      }
+      renderRN();
+      renderFix();
+    });
+
+    $('openClients').addEventListener('click', function () {
+      var ids = problemClients();
+      var blocked = 0;
+      ids.forEach(function (id) {
+        var w = window.open(state.wellskyOrigin + '/clients/' + id + '/', '_blank');
+        if (!w) { blocked++; }
+      });
+      $('openStatus').textContent = blocked
+        ? blocked + ' of ' + ids.length + ' tabs were blocked. Allow pop-ups for this site and try again.'
+        : 'Opened ' + ids.length + ' client profile' + (ids.length === 1 ? '' : 's') + '.';
+    });
+
+    $('prepareBtn').addEventListener('click', prepareFixes);
+
+    $('table-fix').addEventListener('change', function (e) {
+      if (state.applying || state.preparing) { return; }
+      var el = e.target;
+      var it = findFix(el.getAttribute('data-key'));
+      if (!it) { return; }
+      if (el.classList.contains('fix-check')) {
+        it.checked = el.checked;
+        updateApplyBtn();
+      } else if (el.classList.contains('fix-select')) {
+        it.choice = el.value;
+        it.checked = !planFor(it).error;
+        renderFix();
+      }
+    });
+
+    $('selectAll').addEventListener('click', function () {
+      (state.fixes || []).forEach(function (it) { if (isSelectable(it)) { it.checked = true; } });
+      renderFix();
+    });
+    $('selectNone').addEventListener('click', function () {
+      (state.fixes || []).forEach(function (it) { it.checked = false; });
+      renderFix();
+    });
+
+    $('applyBtn').addEventListener('click', function () {
+      var list = selectedFixes();
+      if (!list.length) { return; }
+      $('confirmText').textContent = 'Save ' + list.length + ' carelog' + (list.length === 1 ? '' : 's') +
+        ' in WellSky? Each one is checked by WellSky first, then saved and reloaded to verify. The run stops at the first problem.';
+      $('confirmYes').textContent = 'Save ' + list.length + ' carelog' + (list.length === 1 ? '' : 's');
+      $('confirmBar').classList.remove('hidden');
+      updateApplyBtn();
+      $('confirmYes').focus();
+    });
+    $('confirmNo').addEventListener('click', function () {
+      $('confirmBar').classList.add('hidden');
+      updateApplyBtn();
+    });
+    $('confirmYes').addEventListener('click', function () {
+      $('confirmBar').classList.add('hidden');
+      runApply(selectedFixes());
+    });
+    $('stopBtn').addEventListener('click', function () {
+      state.stopRequested = true;
+      $('stopBtn').disabled = true;
+      $('stopBtn').textContent = 'Stopping after this carelog\u2026';
+    });
+    $('copyLog').addEventListener('click', async function () {
+      var ok = await copyText($('changeLog').value);
+      $('logStatus').textContent = ok ? 'Change log copied.' : 'Could not copy automatically. Select the text and copy it.';
+    });
+  }
+
+  function wireStandalone() {
+    var bm = $('bookmarklet');
+    bm.setAttribute('href', bookmarkletCode());
+    bm.addEventListener('click', function (e) {
+      e.preventDefault();
+      $('copyStatus').textContent = 'Drag this button to your bookmarks bar, then click it while you are on a WellSky page.';
+    });
+    $('copyBookmarklet').addEventListener('click', async function () {
+      var ok = await copyText(bookmarkletCode());
+      $('copyStatus').textContent = ok ? 'Bookmarklet code copied.' : 'Could not copy automatically. Right-click the button above and copy the link instead.';
+    });
+    $('copyHelper').addEventListener('click', async function () {
+      var ok = await copyText('(' + sbarCopyHelper.toString() + ')();');
+      $('helperStatus').textContent = ok ? 'Copy helper copied. Paste it into the console on the Billing page and press Enter.' : 'Could not copy the helper.';
+    });
+
+    setDefaultDates('manualFrom', 'manualTo');
+
+    $('manualRun').addEventListener('click', function () {
+      var range = readRange('manualFrom', 'manualTo');
+      if (range.error) { $('manualStatus').textContent = range.error; return; }
+      var raw = $('htmlInput').value;
+      if (!raw.trim()) { $('manualStatus').textContent = 'Paste the Billing HTML first.'; return; }
+      var doc = new DOMParser().parseFromString(raw, 'text/html');
+      var tables = doc.querySelectorAll('table.group');
+      if (!tables.length) { $('manualStatus').textContent = 'No Billing tables were found in that HTML.'; return; }
+      var parsed = parseTables(tables, function (td) { return td.getAttribute('data-sbar-auth') || ''; }, range);
+      $('manualStatus').textContent = '';
+      state.wellskyOrigin = DEFAULT_WELLSKY;
+      renderReport(buildReport(parsed, { from: range.from, to: range.to, pendingCarelogs: [], pendingItems: [], failedAuths: 0 }));
+    });
+  }
+
+  function wireEmbedded() {
+    document.body.classList.add('embedded');
+    $('setupView').classList.add('hidden');
+    $('manualView').classList.add('hidden');
+    $('runView').classList.remove('hidden');
+    $('closeBtn').classList.remove('hidden');
+    setDefaultDates('fromDate', 'toDate');
+
+    function send(msg) {
+      if (state.parentOrigin) { window.parent.postMessage(msg, state.parentOrigin); }
+    }
+    function setProgress(text, pct) {
+      $('progressWrap').classList.remove('hidden');
+      $('progressText').textContent = text;
+      $('progressBar').style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+    }
+    function running(on) {
+      $('runBtn').disabled = on || !state.connected || state.applying;
+      $('fromDate').disabled = on;
+      $('toDate').disabled = on;
+      $('runBtn').textContent = on ? 'Running...' : 'Run Report';
+    }
+
+    var currentRange = null;
+
+    window.addEventListener('message', function (e) {
+      if (e.source !== window.parent) { return; }
+      var msg = e.data || {};
+      if (msg.type === 'sbar-hello') {
+        if (!/^https:\/\/[a-z0-9-]+\.clearcareonline\.com$/i.test(e.origin)) { return; }
+        state.parentOrigin = e.origin;
+        state.wellskyOrigin = e.origin;
+        state.connected = true;
+        state.bmVersion = msg.version || 1;
+        $('runStatus').textContent = '';
+        running(false);
+        renderFix();
+        return;
+      }
+      if (e.origin !== state.parentOrigin) { return; }
+      if (msg.type === 'sbar-response') {
+        var handler = pendingReqs[msg.id];
+        if (handler) { handler(msg); }
+      } else if (msg.type === 'sbar-progress') {
+        setProgress(msg.text, msg.pct);
+      } else if (msg.type === 'sbar-error') {
+        running(false);
+        $('progressWrap').classList.add('hidden');
+        $('runStatus').textContent = 'Error: ' + msg.message;
+      } else if (msg.type === 'sbar-data') {
+        var auths = msg.auths || {};
+        var doc = new DOMParser().parseFromString('<div>' + (msg.groups || []).join('\n') + '</div>', 'text/html');
+        var parsed = parseTables(doc.querySelectorAll('table.group'), function (td, url) { return auths[url] || ''; }, currentRange);
+        running(false);
+        $('progressWrap').classList.add('hidden');
+        $('runStatus').textContent = '';
+        renderReport(buildReport(parsed, {
+          from: currentRange.from, to: currentRange.to,
+          pendingCarelogs: msg.pendingCarelogs || [], pendingItems: msg.pendingItems || [],
+          failedAuths: msg.failedAuths || 0
+        }));
+      }
+    });
+
+    $('runBtn').addEventListener('click', function () {
+      if (state.applying || state.preparing) { return; }
+      var range = readRange('fromDate', 'toDate');
+      if (range.error) { $('runStatus').textContent = range.error; return; }
+      currentRange = range;
+      $('runStatus').textContent = '';
+      $('reportView').classList.add('hidden');
+      running(true);
+      setProgress('Starting...', 1);
+      send({ type: 'sbar-run', from: isoToWellSky(range.fromIso), to: isoToWellSky(range.toIso) });
+    });
+
+    $('closeBtn').addEventListener('click', function () {
+      if (state.applying) { return; }
+      send({ type: 'sbar-close' });
+    });
+
+    window.parent.postMessage({ type: 'sbar-ready' }, '*');
+    setTimeout(function () {
+      if (!state.connected) {
+        $('runStatus').textContent = 'Could not connect to WellSky. Close this window and click the SB Auth Review bookmark again from a WellSky page.';
+      }
+    }, 6000);
+  }
+
+  wireCommon();
+  if (EMBEDDED) { wireEmbedded(); } else { wireStandalone(); }
+
+})();

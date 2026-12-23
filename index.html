@@ -17,7 +17,7 @@
   <section id="inputView" class="card">
     <div class="steps">
       <p><strong>1.</strong> Open <a href="https://stonebridgesouth.clearcareonline.com/accounting/billing/" target="_blank" rel="noopener">Billing | WellSky Personal Care</a> and load the billing period you want to review.</p>
-      <p><strong>2.</strong> Copy the page HTML. For the <em>Outside Range</em> and <em>RN Carelogs</em> sections, use the helper below; it adds each auth's date range and rate to the HTML and copies it for you.</p>
+      <p><strong>2.</strong> Copy the page HTML. For the <em>Outside Range</em>, <em>RN Carelogs</em>, and <em>Partial Units</em> sections, use the helper below; it adds each auth's date range and rate to the HTML and copies it for you.</p>
       <details class="helper">
         <summary>Helper: copy Billing HTML with auth details</summary>
         <ol>
@@ -46,6 +46,7 @@
       <button type="button" role="tab" data-tab="rn" class="active">RN Carelogs <span class="count" id="c-rn"></span></button>
       <button type="button" role="tab" data-tab="outside">Outside Range <span class="count" id="c-outside"></span></button>
       <button type="button" role="tab" data-tab="missing">Missing Auth <span class="count" id="c-missing"></span></button>
+      <button type="button" role="tab" data-tab="partial">Partial Units <span class="count" id="c-partial"></span></button>
     </div>
     <div id="filterWrap" class="filters"></div>
     <div class="card table-card"><div class="table-scroll"><table id="table"></table></div></div>

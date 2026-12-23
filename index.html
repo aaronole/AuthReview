@@ -9,12 +9,27 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo">SB</span><div><h1>Auth Review</h1><p>Pre-billing carelog check from the WellSky Billing page</p></div></div>
-  <button id="resetBtn" class="btn ghost hidden" type="button">New report</button>
+  <div class="top-actions">
+    <button id="resetBtn" class="btn ghost hidden" type="button">New report</button>
+    <button id="closeBtn" class="btn ghost hidden" type="button">Close</button>
+  </div>
 </header>
 
 <main>
-  <!-- INPUT VIEW -->
+  <!-- INPUT VIEW (normal app page) -->
   <section id="inputView" class="card">
+    <div class="bm">
+      <h2>One-click: SB Auth Review bookmarklet</h2>
+      <p>Drag this button to your bookmarks bar: <a id="bmLink" class="bm-link" href="#">SB Auth Review</a></p>
+      <p class="muted-block">Then, while logged in to WellSky, click the bookmark on any WellSky page. It pulls the billing carelogs and auth details for the dates you choose and runs this report right there.</p>
+      <p class="muted-block"><strong>Safari:</strong> if dragging doesn't work, click <strong>Copy bookmarklet code</strong>, bookmark any page, then go to <em>Bookmarks → Edit Bookmarks</em>, right-click the bookmark, choose <em>Edit Address</em>, and paste the code.</p>
+      <button id="copyBm" class="btn small" type="button">Copy bookmarklet code</button>
+      <span id="bmMsg" class="muted" aria-live="polite"></span>
+    </div>
+
+    <hr class="divider">
+
+    <h2>Or paste the Billing page HTML</h2>
     <div class="steps">
       <p><strong>1.</strong> Open <a href="https://stonebridgesouth.clearcareonline.com/accounting/billing/" target="_blank" rel="noopener">Billing | WellSky Personal Care</a> and load the billing period you want to review.</p>
       <p><strong>2.</strong> Copy the page HTML. For the <em>Outside Range</em>, <em>RN Carelogs</em>, and <em>Partial Units</em> sections, use the helper below; it adds each auth's date range and rate to the HTML and copies it for you.</p>
@@ -36,6 +51,21 @@
       <button id="runBtn" class="btn primary" type="button">Run Report</button>
       <span id="inputMsg" class="msg" aria-live="polite"></span>
     </div>
+  </section>
+
+  <!-- EMBED VIEW (opened by the bookmarklet inside WellSky) -->
+  <section id="embedView" class="card hidden">
+    <h2>Run Auth Review from WellSky</h2>
+    <p class="muted-block">Pulls billing carelogs for all clients and locations using your current WellSky login. Nothing is saved anywhere.</p>
+    <div class="dates">
+      <label>From <input id="fromDate" type="text" inputmode="numeric" placeholder="MM/DD/YYYY" autocomplete="off"></label>
+      <label>To <input id="toDate" type="text" inputmode="numeric" placeholder="MM/DD/YYYY" autocomplete="off"></label>
+    </div>
+    <div class="actions">
+      <button id="embedRun" class="btn primary" type="button">Run Report</button>
+      <span id="embedMsg" class="msg" aria-live="polite"></span>
+    </div>
+    <p id="progress" class="progress" aria-live="polite"></p>
   </section>
 
   <!-- REPORT VIEW -->

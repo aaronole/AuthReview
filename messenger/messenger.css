@@ -127,6 +127,7 @@ textarea.msg-text {
 .thread-msgs .notice { align-self: stretch; }
 .thread-msgs .empty { margin: auto; }
 .bubble {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -154,6 +155,24 @@ textarea.msg-text {
 .bubble.out .bubble-meta { justify-content: flex-end; }
 .bubble.out .pill-ok,
 .bubble.out .pill-muted { background: rgba(255, 255, 255, .2); color: #fff; }
+
+/* ---------- Message reactions (emoji from the caregiver, shown on the text they reacted to) ---------- */
+.bubble.has-react { margin-bottom: 12px; }
+.bubble-reactions {
+  position: absolute;
+  bottom: -13px;
+  left: 10px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgba(15, 46, 57, .2);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.reaction-note { align-self: flex-start; margin: 0; padding: 2px 6px; font-size: 12.5px; color: var(--muted); }
 
 .reply-box { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 20px 14px; border-top: 1px solid var(--border); }
 .reply-box .status-line { margin: 0; }

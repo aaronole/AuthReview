@@ -112,6 +112,7 @@
           <button type="button" role="tab" class="tab" data-tab="outside">Outside Range <span class="count" id="count-outside">0</span></button>
           <button type="button" role="tab" class="tab" data-tab="missing">Missing Auth <span class="count" id="count-missing">0</span></button>
           <button type="button" role="tab" class="tab" data-tab="partial">Partial Units <span class="count" id="count-partial">0</span></button>
+          <button type="button" role="tab" class="tab tab-fix" data-tab="fix">Fix Issues <span class="count" id="count-fix">0</span></button>
         </div>
 
         <div class="card panel" id="panel-rn" role="tabpanel">
@@ -128,6 +129,37 @@
         <div class="card panel hidden" id="panel-partial" role="tabpanel">
           <p class="hint">VA and T1019 carelogs must be billed in quarter-hour increments; S9122 carelogs must be whole hours.</p>
           <div class="table-wrap" id="table-partial"></div>
+        </div>
+        <div class="card panel hidden" id="panel-fix" role="tabpanel">
+          <p class="hint">Proposes fixes for Missing Auth, Outside Range, Partial Units, and RN carelogs for the caregivers selected on the RN tab. <strong>Nothing is saved</strong> until you click Apply and confirm. Each carelog is checked by WellSky, saved, and reloaded to verify. The run stops at the first problem.</p>
+          <p id="fixNotice" class="notice hidden" role="status"></p>
+          <div class="fix-toolbar">
+            <button type="button" id="prepareBtn" class="btn btn-primary">Prepare fixes</button>
+            <p id="fixStatus" class="hint status-line" aria-live="polite"></p>
+          </div>
+          <div class="table-wrap" id="table-fix"></div>
+          <div id="applyBar" class="apply-bar hidden">
+            <button type="button" id="selectAll" class="btn btn-ghost">Select all ready</button>
+            <button type="button" id="selectNone" class="btn btn-ghost">Clear selection</button>
+            <span class="spacer"></span>
+            <button type="button" id="stopBtn" class="btn btn-ghost hidden">Stop after this carelog</button>
+            <button type="button" id="applyBtn" class="btn btn-primary" disabled>Apply selected (0)</button>
+          </div>
+          <div id="confirmBar" class="confirm-bar hidden" role="alertdialog" aria-labelledby="confirmText">
+            <p id="confirmText"></p>
+            <div class="confirm-actions">
+              <button type="button" id="confirmNo" class="btn btn-ghost">Cancel</button>
+              <button type="button" id="confirmYes" class="btn btn-danger">Save</button>
+            </div>
+          </div>
+          <div id="logWrap" class="log-wrap hidden">
+            <h3>Change log</h3>
+            <textarea id="changeLog" readonly spellcheck="false" aria-label="Change log"></textarea>
+            <div class="log-actions">
+              <button type="button" id="copyLog" class="btn btn-primary">Copy change log</button>
+              <p id="logStatus" class="hint status-line" aria-live="polite"></p>
+            </div>
+          </div>
         </div>
       </section>
     </main>

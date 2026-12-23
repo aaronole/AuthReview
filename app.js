@@ -3,7 +3,7 @@
 //   Skip "Not Billable" carelogs, then
 //   Missing Auth  = no authorization on the carelog
 //   Outside Range = clock-in date (date only) before auth start or after auth end
-//   RN Carelogs   = carelogs billed to an RN EVAL auth
+//   RN Carelogs   = carelogs billed to an RN EVAL auth (rate name contains "EVAL" or "T1001")
 (function () {
   'use strict';
 
@@ -49,6 +49,8 @@
   document.body.appendChild(b);
   console.log('Auth details loaded. Click the blue "Copy HTML for Auth Review" button at the top right of the page.');
 })();`;
+
+  const RN_RATE = /\bEVAL\b|\bT1001/i;
 
   const $ = id => document.getElementById(id);
   const state = { data: null, tab: 'rn', rnFilter: new Set() };
@@ -116,7 +118,7 @@
       .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
     const outside = withAuth.filter(r => r.date && r.aStart && r.aEnd && (r.date < r.aStart || r.date > r.aEnd))
       .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
-    const rn = withAuth.filter(r => /\bRN\b/i.test(r.rateName))
+    const rn = withAuth.filter(r => RN_RATE.test(r.rateName))
       .sort((a, b) => a.caregiver.localeCompare(b.caregiver) || a.date - b.date);
     return { total: rows.length, billable: billable.length, withAuth: withAuth.length, enriched, missing, outside, rn };
   }

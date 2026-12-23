@@ -4,6 +4,8 @@
 //   Missing Auth  = no authorization on the carelog
 //   Outside Range = clock-in date (date only) before auth start or after auth end
 //   RN Carelogs   = carelogs billed to an RN EVAL auth (rate name contains "EVAL" or "T1001")
+//   Partial Units = VA and T1019 carelogs not billed in .25-hour increments,
+//                   S9122 carelogs not billed in whole hours
 (function () {
   'use strict';
 
@@ -53,6 +55,8 @@
 })();`;
 
   const RN_RATE = /\bEVAL\b|\bT1001/i;
+  const QUARTER_RATE = /^VA\b|T1019/i;  // VA payer or T1019: .25-hour increments
+  const WHOLE_RATE = /S9122/i;          // S9122: whole hours only
 
   const $ = id => document.getElementById(id);
   const state = { data: null, tab: 'rn', rnFilter: new Set() };
@@ -61,6 +65,8 @@
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   const flipName = n => { const p = n.split(','); return p.length > 1 ? clean(p.slice(1).join(',')) + ' ' + clean(p[0]) : n; };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const num = s => { const n = parseFloat(String(s || '').replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : 0; };
+  const isMultiple = (h, step) => Math.abs(h / step - Math.round(h / step)) < 1e-6;
   const fmt = d => d ? (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear() : '';
   function parseDate(s) {
     const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s); if (!m) return null;
@@ -84,8 +90,9 @@
       const clientId = cidMatch ? cidMatch[1] : '';
       g.querySelectorAll('tr.carelog').forEach(r => {
         const cls = r.className;
+        const cell = c => { const el = r.querySelector('td.' + c); return el ? el.textContent : ''; };
         const cgA = r.querySelector('td.name a[href*="/profile/"]');
-        const dateTxt = clean(r.querySelector('td.date') && r.querySelector('td.date').textContent);
+        const dateTxt = clean(cell('date'));
         const dm = /^(\d{1,2})\/(\d{1,2})\s*(.*)$/.exec(dateTxt);
         let date = null, time = '';
         if (dm) {
@@ -108,7 +115,8 @@
           date, time, notBillable: /\bnot-billable\b/.test(cls),
           hasAuth: !!url, authId: url ? url.split('/').filter(Boolean).slice(-2, -1)[0] : '',
           hasInfo: !!info, aStart, aEnd, rateName,
-          rate: clean(r.querySelector('td.rate') && r.querySelector('td.rate').textContent)
+          hours: num(cell('regular')) + num(cell('ot')) + num(cell('dot')),
+          rate: clean(cell('rate'))
         });
       });
     });
@@ -119,22 +127,26 @@
     const billable = rows.filter(r => !r.notBillable);
     const withAuth = billable.filter(r => r.hasAuth);
     const enriched = withAuth.filter(r => r.hasInfo).length;
-    const missing = billable.filter(r => !r.hasAuth)
-      .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
-    const outside = withAuth.filter(r => r.date && r.aStart && r.aEnd && (r.date < r.aStart || r.date > r.aEnd))
-      .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
+    const byClient = (a, b) => a.client.localeCompare(b.client) || a.date - b.date;
+    const missing = billable.filter(r => !r.hasAuth).sort(byClient);
+    const outside = withAuth.filter(r => r.date && r.aStart && r.aEnd && (r.date < r.aStart || r.date > r.aEnd)).sort(byClient);
     const rn = withAuth.filter(r => RN_RATE.test(r.rateName))
       .sort((a, b) => a.caregiver.localeCompare(b.caregiver) || a.date - b.date);
-    return { total: rows.length, billable: billable.length, withAuth: withAuth.length, enriched, missing, outside, rn };
+    const partial = withAuth.filter(r => {
+      if (QUARTER_RATE.test(r.rateName)) { r.rule = '.25-hour increments'; return !isMultiple(r.hours, 0.25); }
+      if (WHOLE_RATE.test(r.rateName)) { r.rule = 'Whole hours'; return !isMultiple(r.hours, 1); }
+      return false;
+    }).sort(byClient);
+    return { total: rows.length, billable: billable.length, withAuth: withAuth.length, enriched, missing, outside, rn, partial };
   }
 
-  // Problem carelogs = Missing Auth + Outside Range + RN carelogs for the selected caregiver(s).
+  // Problem carelogs = Missing Auth + Outside Range + Partial Units + RN carelogs for the selected caregiver(s).
   // RN filter set to "All" means no RN carelogs need correcting.
   function problemClients() {
     const d = state.data;
     const rnProblems = state.rnFilter.size ? d.rn.filter(r => state.rnFilter.has(r.caregiver)) : [];
     const map = new Map();
-    [...d.missing, ...d.outside, ...rnProblems].forEach(r => { if (r.clientId && !map.has(r.clientId)) map.set(r.clientId, r.client); });
+    [...d.missing, ...d.outside, ...d.partial, ...rnProblems].forEach(r => { if (r.clientId && !map.has(r.clientId)) map.set(r.clientId, r.client); });
     return [...map.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -159,8 +171,8 @@
     btn.style.opacity = list.length ? '' : '.5';
     btn.style.cursor = list.length ? '' : 'not-allowed';
     $('openHint').textContent = state.rnFilter.size
-      ? `Includes Missing Auth, Outside Range, and RN carelogs for ${state.rnFilter.size} selected caregiver${state.rnFilter.size > 1 ? 's' : ''}.`
-      : 'Includes Missing Auth and Outside Range. Select caregivers on the RN tab to include their RN carelogs.';
+      ? `Includes Missing Auth, Outside Range, Partial Units, and RN carelogs for ${state.rnFilter.size} selected caregiver${state.rnFilter.size > 1 ? 's' : ''}.`
+      : 'Includes Missing Auth, Outside Range, and Partial Units. Select caregivers on the RN tab to include their RN carelogs.';
   }
 
   function openProfiles() {
@@ -178,15 +190,16 @@
   function renderSummary(d) {
     $('summary').innerHTML = [
       [d.total, 'Carelogs on page'], [d.billable, 'Billable carelogs'],
-      [d.rn.length, 'RN auth carelogs'], [d.outside.length, 'Outside auth range'], [d.missing.length, 'Missing auth']
+      [d.rn.length, 'RN auth carelogs'], [d.outside.length, 'Outside auth range'], [d.missing.length, 'Missing auth'], [d.partial.length, 'Partial units']
     ].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('');
-    $('c-rn').textContent = d.rn.length; $('c-outside').textContent = d.outside.length; $('c-missing').textContent = d.missing.length;
+    $('c-rn').textContent = d.rn.length; $('c-outside').textContent = d.outside.length;
+    $('c-missing').textContent = d.missing.length; $('c-partial').textContent = d.partial.length;
     const w = $('warn');
     if (d.withAuth && d.enriched < d.withAuth) {
       w.classList.remove('hidden');
       w.innerHTML = d.enriched === 0
-        ? '<strong>Auth details not included.</strong> RN Carelogs and Outside Range need each auth\'s date range and rate, which the Billing page only loads on hover. Use the helper on the start screen to copy the HTML with auth details. Missing Auth is complete.'
-        : `<strong>Auth details missing for ${d.withAuth - d.enriched} of ${d.withAuth} carelogs.</strong> Those carelogs couldn't be checked for RN or range issues.`;
+        ? '<strong>Auth details not included.</strong> RN Carelogs, Outside Range, and Partial Units need each auth\'s date range and rate, which the Billing page only loads on hover. Use the helper on the start screen to copy the HTML with auth details. Missing Auth is complete.'
+        : `<strong>Auth details missing for ${d.withAuth - d.enriched} of ${d.withAuth} carelogs.</strong> Those carelogs couldn't be checked for RN, range, or partial unit issues.`;
     } else w.classList.add('hidden');
   }
 
@@ -209,6 +222,9 @@
     } else if (state.tab === 'outside') {
       list = d.outside;
       cols = [['Clock In Date', r => fmt(r.date)], ['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Start Date', r => fmt(r.aStart)], ['End Date', r => fmt(r.aEnd)]];
+    } else if (state.tab === 'partial') {
+      list = d.partial;
+      cols = [['Clock In', r => fmt(r.date) + ' ' + r.time], ['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Auth Rate', r => r.rateName], ['Hours Billed', r => String(+r.hours.toFixed(3))], ['Required', r => r.rule]];
     } else {
       list = d.missing;
       cols = [['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Clock In', r => fmt(r.date) + ' ' + r.time]];

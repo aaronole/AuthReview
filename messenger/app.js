@@ -28,6 +28,7 @@
   ];
   var NO_AREA = 'none';
   var RN_TAG = '386803';
+  var BL_TAG = '424475';          /* "BL Aide": caregivers hired for one specific client; left out of mass messages unless "Include BL Aides" is on */
 
   /* Scheduling team - always added to Reply To so replies are emailed to everyone. */
   var REPLY_TO = [
@@ -82,6 +83,7 @@
     inboxSearch: '',
     areaSel: new Set(),
     includeRN: false,
+    includeBL: false,
     clientSel: [],
     nameSearch: '',
     manualOn: new Set(),
@@ -516,7 +518,7 @@
       mobile: clean(htmlRoot(mobileHtml).textContent),
       textable: /send-email/.test(mobileHtml),
       hideCompose: HIDDEN_KEYS.indexOf(nameKey(name)) > -1,
-      clients: clients, area: NO_AREA, rn: false
+      clients: clients, area: NO_AREA, rn: false, bl: false
     };
   }
 
@@ -527,14 +529,16 @@
     var byPid = {};
     var byCg = {};
     list.forEach(function (c) { byPid[c.pid] = c; if (c.cg) { byCg[c.cg] = c.pid; } });
-    var tags = AREAS.map(function (a) { return a.key; }).concat([RN_TAG]);
+    var tags = AREAS.map(function (a) { return a.key; }).concat([RN_TAG, BL_TAG]);
     for (var i = 0; i < tags.length; i++) {
       progress('Loading tags (' + (i + 1) + ' of ' + tags.length + ')...', 25 + Math.round(70 * (i + 1) / tags.length));
       var tagRows = await fetchList(tags[i]);
       tagRows.forEach(function (row) {
         var c = byPid[String(row['profile-id'])];
         if (!c) { return; }
-        if (tags[i] === RN_TAG) { c.rn = true; } else { c.area = tags[i]; }
+        if (tags[i] === RN_TAG) { c.rn = true; }
+        else if (tags[i] === BL_TAG) { c.bl = true; }
+        else { c.area = tags[i]; }
       });
     }
     list.sort(function (x, y) { return x.name.localeCompare(y.name); });
@@ -853,10 +857,139 @@
     }
   }
 
+  /* ---------- Message reactions ---------- */
+  /* Phones turn a reaction into a text, for example:
+       Liked "Aaron O., Stonebridge Home Care: Subject Message text..."     (iPhone)
+       Reacted 😂 to "..."  or  😂 to "..."                                  (newer iPhone / Android)
+       Removed a like from "..."                                            (iPhone, reaction taken back)
+     These are matched back to the text that was reacted to and shown as an emoji on that text instead of
+     as a new message. A text only counts as a reaction when the quoted part follows, so a real reply that
+     happens to start with "Liked" is left alone. */
+  var REACTION_WORDS = {
+    'liked': '\uD83D\uDC4D', 'loved': '\u2764\uFE0F', 'disliked': '\uD83D\uDC4E',
+    'laughed at': '\uD83D\uDE02', 'emphasized': '\u203C\uFE0F', 'questioned': '\u2753'
+  };
+  var REMOVED_WORDS = {
+    'like': '\uD83D\uDC4D', 'heart': '\u2764\uFE0F', 'love': '\u2764\uFE0F', 'dislike': '\uD83D\uDC4E',
+    'laugh': '\uD83D\uDE02', 'haha': '\uD83D\uDE02', 'exclamation mark': '\u203C\uFE0F', 'exclamation point': '\u203C\uFE0F',
+    'emphasis': '\u203C\uFE0F', 'question mark': '\u2753', 'question': '\u2753'
+  };
+  var RX_WORD = /^(liked|loved|disliked|laughed at|emphasized|questioned)\s+(?=["\u201C\u201D\u201E\u00AB])/i;
+  var RX_REMOVED_WORD = /^removed\s+(?:an?\s+)?([a-z]+(?: [a-z]+)?)\s+from\s+(?=["\u201C\u201D\u201E\u00AB])/i;
+  var RX_EMOJI_TO = null;
+  var RX_REMOVED_EMOJI = null;
+  var NORM_RX = /[^a-z0-9]+/g;
+  try {
+    var PICT = '\\p{Extended_Pictographic}[\\p{Extended_Pictographic}\\uFE0F\\u200D\\u{1F3FB}-\\u{1F3FF}]*';
+    var QUOTE_AHEAD = '(?=["\\u201C\\u201D\\u201E\\u00AB])';
+    RX_EMOJI_TO = new RegExp('^(?:reacted(?:\\s+with)?\\s+)?(' + PICT + ')\\s+to\\s+' + QUOTE_AHEAD, 'iu');
+    RX_REMOVED_EMOJI = new RegExp('^removed\\s+(?:an?\\s+)?(' + PICT + ')\\s+(?:reaction\\s+)?from\\s+' + QUOTE_AHEAD, 'iu');
+    NORM_RX = new RegExp('[^\\p{L}\\p{N}]+', 'gu');
+  } catch (e) { /* older browser: emoji-style reactions are not recognized, word-style ones still are */ }
+
+  /* Returns { emoji, remove, quote } when the text is a reaction, otherwise null. */
+  function parseReaction(body) {
+    var text = String(body || '').replace(/^\s+/, '');
+    if (!text) { return null; }
+    var m, emoji, remove = false;
+    if ((m = RX_WORD.exec(text))) { emoji = REACTION_WORDS[m[1].toLowerCase()]; }
+    else if ((m = RX_REMOVED_WORD.exec(text))) {
+      emoji = REMOVED_WORDS[m[1].toLowerCase()];
+      remove = true;
+      if (!emoji) { return null; }
+    }
+    else if (RX_EMOJI_TO && (m = RX_EMOJI_TO.exec(text))) { emoji = m[1]; }
+    else if (RX_REMOVED_EMOJI && (m = RX_REMOVED_EMOJI.exec(text))) { emoji = m[1]; remove = true; }
+    else { return null; }
+    var quote = text.slice(m[0].length).replace(/^["\u201C\u201D\u201E\u00AB]\s*/, '').replace(/\s*["\u201C\u201D\u00BB]\s*$/, '');
+    if (!clean(quote)) { return null; }
+    return { emoji: emoji, remove: remove, quote: quote };
+  }
+
+  /* The result is remembered on the message, so texts saved before this existed are checked the first time they are used. */
+  function reactionOf(m) {
+    if (!m || m.dir !== 'in') { return null; }
+    if (m.reaction === undefined) { m.reaction = parseReaction(m.body); }
+    return m.reaction;
+  }
+
+  function normKey(s) { return String(s || '').toLowerCase().replace(NORM_RX, ' ').trim(); }
+
+  function hasKey(hay, needle, wholeEnd) {
+    var from = 0;
+    var at;
+    while ((at = hay.indexOf(needle, from)) > -1) {
+      var end = at + needle.length;
+      var startOk = at === 0 || hay.charAt(at - 1) === ' ';
+      var endOk = !wholeEnd || end === hay.length || hay.charAt(end) === ' ';
+      if (startOk && endOk) { return true; }
+      from = at + 1;
+    }
+    return false;
+  }
+
+  /* Finds which of our earlier texts the reaction quotes. If several match, the longest match wins and the newest breaks ties. */
+  function findReactionTarget(msgs, idx, r) {
+    var q = normKey(r.quote);
+    if (!q) { return -1; }
+    var tail = q.slice(-40).trim();
+    var best = -1;
+    var bestLen = 0;
+    for (var i = idx - 1; i >= 0; i--) {
+      var m = msgs[i];
+      if (m.dir !== 'out') { continue; }
+      var body = normKey(m.body);
+      var head = (body || normKey(m.subject)).slice(0, 40).trim();
+      var full = normKey((m.subject || '') + ' ' + (m.body || ''));
+      var score = 0;
+      if (head && hasKey(q, head, (body || head).length <= 40)) { score = head.length; }
+      else if (tail.length >= 12 && full.indexOf(tail) > -1) { score = tail.length; }
+      if (score > bestLen) { best = i; bestLen = score; }
+    }
+    return best;
+  }
+
+  /* Turns a message list into what is shown: reactions become emoji on the text they belong to.
+     A reaction whose text is not in the loaded date range is kept as a small note instead. */
+  function buildThread(msgs) {
+    var entries = [];
+    var slot = {};
+    msgs.forEach(function (m, i) {
+      var r = reactionOf(m);
+      if (!r) {
+        var e = { m: m, reactions: [] };
+        entries.push(e);
+        slot[m.id] = e;
+        return;
+      }
+      var t = findReactionTarget(msgs, i, r);
+      var target = t > -1 ? slot[msgs[t].id] : null;
+      if (target) {
+        if (r.remove) { target.reactions = target.reactions.filter(function (x) { return x !== r.emoji; }); }
+        else { target.reactions = [r.emoji]; }
+      } else if (!r.remove) {
+        entries.push({ m: m, loose: r });
+      }
+    });
+    return entries;
+  }
+
+  function reactionNote(en) {
+    var q = String(en.loose.quote || '').replace(/^[^\n:]{1,60}:\s*\n/, '');
+    q = clean(q);
+    if (q.length > 70) { q = q.slice(0, 70) + '\u2026'; }
+    return el('p', { class: 'reaction-note', text: en.loose.emoji + ' Reacted to \u201C' + q + '\u201D \u00B7 ' + fmtTime(en.m.at) });
+  }
+
   /* ---------- Conversation state ---------- */
+  /* Reactions are not messages: they never count as the last message or make a conversation "need a reply". */
   function lastMsg(pid) {
     var t = state.threads[pid];
-    return t && t.length ? t[t.length - 1] : null;
+    if (!t) { return null; }
+    for (var i = t.length - 1; i >= 0; i--) {
+      if (!reactionOf(t[i])) { return t[i]; }
+    }
+    return null;
   }
   function lastIn(pid) { var m = lastMsg(pid); return m && m.dir === 'in' ? m : null; }
   function isDismissed(pid) { var m = lastIn(pid); return !!(m && state.dismissed[pid] === m.id); }
@@ -1015,16 +1148,19 @@
       } else if (!msgs.length) {
         box.appendChild(el('p', { class: 'empty', text: 'No messages in this date range.' }));
       } else {
-        msgs.forEach(function (m) {
+        buildThread(msgs).forEach(function (en) {
+          if (en.loose) { box.appendChild(reactionNote(en)); return; }
+          var m = en.m;
           var meta = [fmtTime(m.at)];
           if (m.dir === 'out' && m.createdBy) { meta.push(m.createdBy); }
-          box.appendChild(el('div', { class: 'bubble ' + m.dir }, [
+          box.appendChild(el('div', { class: 'bubble ' + m.dir + (en.reactions.length ? ' has-react' : '') }, [
             m.subject ? el('span', { class: 'bubble-subject', text: m.subject }) : null,
             el('span', { class: 'bubble-body', text: m.body || '(no text)' }),
             el('span', { class: 'bubble-meta' }, [
               meta.join(' \u00B7 '),
               m.dir === 'out' && m.status ? el('span', { class: 'pill pill-' + m.statusKind, text: m.status }) : null
-            ])
+            ]),
+            en.reactions.length ? el('span', { class: 'bubble-reactions', title: 'Reaction from the caregiver', text: en.reactions.join('') }) : null
           ]));
         });
       }
@@ -1086,6 +1222,7 @@
       if (c.hideCompose) { return false; }
       if (state.areaSel.size && !state.areaSel.has(c.area)) { return false; }
       if (!state.includeRN && c.rn) { return false; }
+      if (!state.includeBL && c.bl) { return false; }
       if (state.clientSel.length && !c.clients.some(function (x) { return state.clientSel.indexOf(x) > -1; })) { return false; }
       if (q && c.name.toLowerCase().indexOf(q) < 0 && c.display.toLowerCase().indexOf(q) < 0) { return false; }
       return true;
@@ -1100,7 +1237,7 @@
 
   function renderCompose() {
     var pool0 = state.caregivers.filter(function (c) { return !c.hideCompose; });
-    var base = pool0.filter(function (c) { return state.includeRN || !c.rn; });
+    var base = pool0.filter(function (c) { return (state.includeRN || !c.rn) && (state.includeBL || !c.bl); });
     var areaChips = $('areaChips');
     clear(areaChips);
     areaChips.appendChild(el('button', {
@@ -1128,6 +1265,12 @@
       'aria-pressed': state.includeRN ? 'true' : 'false',
       onclick: function () { state.includeRN = !state.includeRN; renderCompose(); }
     }, [(state.includeRN ? '\u2713 ' : '') + 'Include RNs', el('span', { class: 'n', text: String(rnCount) })]));
+    var blCount = pool0.filter(function (c) { return c.bl; }).length;
+    optChips.appendChild(el('button', {
+      type: 'button', class: 'chip' + (state.includeBL ? ' active' : ''),
+      'aria-pressed': state.includeBL ? 'true' : 'false',
+      onclick: function () { state.includeBL = !state.includeBL; renderCompose(); }
+    }, [(state.includeBL ? '\u2713 ' : '') + 'Include BL Aides', el('span', { class: 'n', text: String(blCount) })]));
 
     var clientChips = $('clientChips');
     clear(clientChips);
@@ -1166,6 +1309,7 @@
           el('td', { text: c.clients.join(', ') }),
           el('td', null, [
             c.rn ? el('span', { class: 'pill pill-muted', text: 'RN' }) : null,
+            c.bl ? el('span', { class: 'pill pill-muted', text: 'BL Aide' }) : null,
             !c.textable ? el('span', { class: 'pill pill-warn', title: 'WellSky shows this mobile number as plain text instead of a text link. Not selected by default.', text: 'No text link' }) : null
           ])
         ]));

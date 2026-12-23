@@ -5,6 +5,7 @@
   var DEFAULT_WELLSKY = 'https://stonebridgesouth.clearcareonline.com';
   var APP_URL = location.origin + location.pathname;
   var EMBEDDED = new URLSearchParams(location.search).get('embed') === '1';
+  var BOOKMARKLET_VERSION = 2;
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -13,7 +14,13 @@
     selectedRN: new Set(),
     wellskyOrigin: DEFAULT_WELLSKY,
     parentOrigin: null,
-    connected: false
+    connected: false,
+    bmVersion: 0,
+    fixes: null,
+    preparing: false,
+    applying: false,
+    stopRequested: false,
+    log: []
   };
 
   /* =====================================================================
@@ -42,7 +49,7 @@
     function post(msg) {
       if (frame.contentWindow) { frame.contentWindow.postMessage(msg, appOrigin); }
     }
-    function hello() { post({ type: 'sbar-hello', origin: location.origin }); }
+    function hello() { post({ type: 'sbar-hello', origin: location.origin, version: 2 }); }
     function cleanup() {
       window.removeEventListener('message', onMsg);
       document.removeEventListener('keydown', onKey);
@@ -186,6 +193,39 @@
           post({ type: 'sbar-error', message: String((err && err.message) || err) });
         }
       }
+      else if (msg.type === 'sbar-request') {
+        var out = { type: 'sbar-response', id: msg.id };
+        try {
+          var method = msg.method === 'POST' ? 'POST' : 'GET';
+          var path = String(msg.path || '');
+          var allowed = method === 'GET'
+            ? (/^\/carelogs\/edit-carelog\/\d+\/\?_=\d+$/.test(path) ||
+               /^\/scheduling\/client-rate-info\/\d+\/\?_from=[^&#]+&_to=[^&#]+&carelog=\d+$/.test(path))
+            : /^\/carelogs\/edit-carelog\/\d+\/$/.test(path);
+          if (!allowed) { throw new Error('Blocked request: ' + path); }
+          var headers = { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' };
+          var init = { method: method, credentials: 'include', headers: headers };
+          if (method === 'POST') {
+            headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+            headers['X-CSRFToken'] = String(msg.csrf || '');
+            init.body = String(msg.body || '');
+          }
+          var resp = await fetch(location.origin + path, init);
+          var text = await resp.text();
+          try {
+            var parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && 'firebase_token' in parsed) {
+              delete parsed.firebase_token;
+              text = JSON.stringify(parsed);
+            }
+          } catch (x) { }
+          out.status = resp.status;
+          out.text = text;
+        } catch (err2) {
+          out.error = String((err2 && err2.message) || err2);
+        }
+        post(out);
+      }
     }
     window.addEventListener('message', onMsg);
   }
@@ -309,6 +349,12 @@
     return info;
   }
 
+  function authIdFromUrl(u) {
+    if (!u) { return ''; }
+    var m = /authorization-info-from-carelog\/\d+\/(\d+)/.exec(u) || /\/(\d+)\/?(?:\?.*)?$/.exec(u);
+    return m ? m[1] : '';
+  }
+
   function parseTables(tables, authLookup, range) {
     var rows = [];
     var stats = { authMissingDetails: 0, notBillable: 0 };
@@ -344,6 +390,7 @@
           time: dm ? dm[3] : dateText,
           hours: Math.round((reg + ot + dot) * 10000) / 10000,
           hasAuth: !!authUrl,
+          authId: authIdFromUrl(authUrl),
           auth: auth,
           authShort: authTd ? clean(authTd.textContent) : '',
           rateCell: clean((tr.querySelector('td.rate') || {}).textContent)
@@ -473,7 +520,7 @@
       t.classList.toggle('active', on);
       t.setAttribute('aria-selected', on);
     });
-    ['rn', 'outside', 'missing', 'partial'].forEach(function (k) { $('panel-' + k).classList.toggle('hidden', k !== name); });
+    ['rn', 'outside', 'missing', 'partial', 'fix'].forEach(function (k) { $('panel-' + k).classList.toggle('hidden', k !== name); });
   }
 
   function pendingWarning(rep) {
@@ -485,8 +532,11 @@
       rep.rows.forEach(function (r) { byId[r.carelogId] = r; });
       var links = ids.map(function (id) {
         var r = byId[id];
-        var label = r ? r.clientName + ' \u2013 ' + r.caregiver + ' \u2013 ' + fmt(r.date) : 'Carelog ' + id;
-        return '<a href="' + esc(state.wellskyOrigin + '/carelogs/edit-carelog/' + id + '/') + '" target="_blank" rel="noopener">' + esc(label) + '</a>';
+        if (r && r.clientId) {
+          var label = r.clientName + ' \u2013 ' + r.caregiver + ' \u2013 ' + fmt(r.date);
+          return '<a href="' + esc(state.wellskyOrigin + '/clients/' + r.clientId + '/') + '" target="_blank" rel="noopener">' + esc(label) + '</a>';
+        }
+        return esc('Carelog ' + id);
       });
       out.push('WellSky still lists ' + ids.length + ' carelog(s) as pending after several retries. They are usually carelogs WellSky can\u2019t finish calculating (for example a rate or pay setup problem), so re-running won\u2019t clear them. Open and check: ' + links.join(', '));
     }
@@ -499,6 +549,8 @@
   function renderReport(rep) {
     state.report = rep;
     state.selectedRN = new Set();
+    state.fixes = null;
+    state.log = [];
     $('reportView').classList.remove('hidden');
     $('reportTitle').textContent = 'Report: ' + fmt(rep.meta.from) + ' \u2013 ' + fmt(rep.meta.to);
     $('reportSummary').textContent = rep.rows.length + ' carelogs reviewed' +
@@ -515,6 +567,12 @@
     $('table-partial').innerHTML = table(rep.partial, 'partial');
     renderRN();
 
+    $('fixStatus').textContent = '';
+    $('confirmBar').classList.add('hidden');
+    $('logWrap').classList.add('hidden');
+    $('changeLog').value = '';
+    renderFix();
+
     var warnHtml = pendingWarning(rep);
     var warn = [];
     if (rep.meta.failedAuths) { warn.push(rep.meta.failedAuths + ' auth detail request(s) failed.'); }
@@ -529,172 +587,447 @@
   }
 
   /* =====================================================================
-     Clipboard
+     WellSky requests (sent through the bookmarklet in the WellSky tab)
      ===================================================================== */
-  async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); return true; }
-    catch (e) {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = false;
-      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
-      ta.remove();
-      return ok;
-    }
+  var pendingReqs = {};
+  var reqSeq = 0;
+
+  function wsRequest(method, path, body, csrf) {
+    return new Promise(function (resolve, reject) {
+      if (!state.parentOrigin) { reject(new Error('Not connected to WellSky.')); return; }
+      var id = 'r' + (++reqSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        delete pendingReqs[id];
+        reject(new Error('WellSky did not respond in time.'));
+      }, 60000);
+      pendingReqs[id] = function (msg) {
+        clearTimeout(timer);
+        delete pendingReqs[id];
+        if (msg.error) { reject(new Error(msg.error)); } else { resolve(msg); }
+      };
+      window.parent.postMessage({ type: 'sbar-request', id: id, method: method, path: path, body: body || '', csrf: csrf || '' }, state.parentOrigin);
+    });
   }
 
-  function bookmarkletCode() {
-    return 'javascript:' + encodeURIComponent('(' + sbarBookmarklet.toString() + ')(' + JSON.stringify(APP_URL) + ');void 0;');
+  function parseJSON(text) { try { return JSON.parse(text); } catch (e) { return null; } }
+
+  function describe(j) {
+    if (!j) { return 'no response'; }
+    var e = j.errors || j.error || j.message || j;
+    return (typeof e === 'string' ? e : JSON.stringify(e)).slice(0, 300);
+  }
+
+  function parseEditForm(html) {
+    var doc = new DOMParser().parseFromString(html.replace(/<br\s*\/?>/gi, '\n'), 'text/html');
+    var form = doc.querySelector('.carelog-form form');
+    if (!form) { throw new Error('Carelog form not found.'); }
+    var enabled = [], disabled = [];
+    Array.prototype.forEach.call(form.querySelectorAll('input[name], select[name], textarea[name]'), function (el) {
+      var box = el.type === 'checkbox' || el.type === 'radio';
+      if (box && !el.checked) { return; }
+      var v = box ? (el.getAttribute('value') || 'on') : el.value;
+      (el.disabled ? disabled : enabled).push([el.name, v]);
+    });
+    var all = enabled.concat(disabled);
+    function val(n) {
+      for (var i = 0; i < all.length; i++) { if (all[i][0] === n) { return all[i][1]; } }
+      return '';
+    }
+    function flag(re) { var m = html.match(re); return m ? m[1] : ''; }
+    var first = doc.querySelector('.change-list p');
+    return {
+      enabled: enabled,
+      disabled: disabled,
+      val: val,
+      token: val('csrfmiddlewaretoken'),
+      billFinalized: flag(/var BILL_FINALIZED\s*=\s*(true|false)/),
+      rateName: flag(/CLIENT_RATES\s*=\s*\[\{[\s\S]*?rate_name:\s*'([^']*)'/),
+      latestChange: first ? clean(first.textContent) : ''
+    };
+  }
+
+  async function loadForm(carelogId) {
+    var res = await wsRequest('GET', '/carelogs/edit-carelog/' + carelogId + '/?_=' + Date.now());
+    if (res.status !== 200) { throw new Error('Carelog form returned HTTP ' + res.status + '.'); }
+    var j = parseJSON(res.text);
+    if (!j || typeof j.html !== 'string') { throw new Error('WellSky did not return the carelog form. Are you still logged in?'); }
+    return parseEditForm(j.html);
+  }
+
+  async function postCarelog(carelogId, body, token) {
+    var res = await wsRequest('POST', '/carelogs/edit-carelog/' + carelogId + '/', body, token);
+    var j = parseJSON(res.text);
+    if (j && typeof j === 'object') { delete j.firebase_token; }
+    if (res.status !== 200) { throw new Error('HTTP ' + res.status + (j ? ': ' + describe(j) : '')); }
+    if (!j) { throw new Error('WellSky returned an unexpected response.'); }
+    return j;
+  }
+
+  function extractAuthOptions(data) {
+    var out = [], seen = {};
+    (function walk(v, depth) {
+      if (!v || depth > 8) { return; }
+      if (Array.isArray(v)) { v.forEach(function (x) { walk(x, depth + 1); }); return; }
+      if (typeof v === 'object') {
+        var id = v.rate_id != null ? String(v.rate_id) : (v.id != null ? String(v.id) : (v.value != null ? String(v.value) : ''));
+        if (/^athz-\d+$/.test(id) && !seen[id]) {
+          seen[id] = 1;
+          out.push({ id: id, label: clean(String(v.name || v.rate_name || v.label || v.text || id)) });
+        }
+        Object.keys(v).forEach(function (k) { walk(v[k], depth + 1); });
+      }
+    })(data, 0);
+    return out;
+  }
+
+  async function loadAuthOptions(row) {
+    var d = encodeURIComponent(fmt(row.date));
+    var res = await wsRequest('GET', '/scheduling/client-rate-info/' + row.clientId + '/?_from=' + d + '&_to=' + d + '&carelog=' + row.carelogId);
+    if (res.status !== 200) { throw new Error('Auth lookup returned HTTP ' + res.status + '.'); }
+    var j = parseJSON(res.text);
+    if (!j) { throw new Error('Auth lookup did not return data.'); }
+    return extractAuthOptions(j);
   }
 
   /* =====================================================================
-     Wiring
+     Rounding (official times, seconds ignored, > half rounds up, min 1 unit)
      ===================================================================== */
-  function wireCommon() {
-    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
-      t.addEventListener('click', function () { showTab(t.getAttribute('data-tab')); });
-    });
+  function toSecUTC(d, t) {
+    var dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((d || '').trim());
+    var tm = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)$/i.exec((t || '').trim());
+    if (!dm || !tm) { return null; }
+    var h = (+tm[1]) % 12;
+    if (tm[4].toUpperCase() === 'PM') { h += 12; }
+    return Date.UTC(+dm[3], +dm[1] - 1, +dm[2], h, +tm[2], +(tm[3] || 0)) / 1000;
+  }
+  function fmtDateUTC(s) { var d = new Date(s * 1000); return pad(d.getUTCMonth() + 1) + '/' + pad(d.getUTCDate()) + '/' + d.getUTCFullYear(); }
+  function fmtTimeUTC(s) {
+    var d = new Date(s * 1000), h = d.getUTCHours();
+    return pad(h % 12 || 12) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+  function officialMinutes(f) {
+    var s = toSecUTC(f.val('date_start'), f.val('time_start'));
+    var e = toSecUTC(f.val('date_end'), f.val('time_end'));
+    if (s === null || e === null || e < s) { return null; }
+    return Math.floor(e / 60) - Math.floor(s / 60);
+  }
+  function unitFromText(t) {
+    if (/S9122/i.test(t || '')) { return 60; }
+    if (/T1019|\bVA\b/i.test(t || '')) { return 15; }
+    return null;
+  }
+  function roundedHours(mins, unit) {
+    var units = Math.max(1, Math.floor(mins / unit) + ((mins % unit) * 2 > unit ? 1 : 0));
+    return units * unit / 60;
+  }
+  function hoursString(h) { return String(Number(h.toFixed(2))); }
 
-    $('rnChips').addEventListener('click', function (e) {
-      var chip = e.target.closest('.chip');
-      if (!chip) { return; }
-      var cg = chip.getAttribute('data-cg');
-      if (!cg) { state.selectedRN.clear(); }
-      else if (state.selectedRN.has(cg)) { state.selectedRN.delete(cg); }
-      else { state.selectedRN.add(cg); }
-      renderRN();
+  /* =====================================================================
+     Fixes
+     ===================================================================== */
+  function fixCandidates() {
+    var rep = state.report;
+    if (!rep) { return []; }
+    var map = {}, list = [];
+    function add(r, kind) {
+      if (!r.carelogId) { return; }
+      var it = map[r.carelogId];
+      if (!it) {
+        it = { key: r.carelogId, row: r, kinds: {}, options: [], choice: '', checked: false, state: 'pending', message: '', form: null };
+        map[r.carelogId] = it;
+        list.push(it);
+      }
+      it.kinds[kind] = true;
+    }
+    rep.missing.forEach(function (r) { add(r, 'missing'); });
+    rep.outside.forEach(function (r) { add(r, 'outside'); });
+    rep.partial.forEach(function (r) { add(r, 'partial'); });
+    if (state.selectedRN.size) { rnFiltered().forEach(function (r) { add(r, 'rn'); }); }
+    list.forEach(function (it) {
+      it.needsAuth = !!(it.kinds.missing || it.kinds.outside || it.kinds.rn);
+      it.needsHours = !!it.kinds.partial;
     });
-
-    $('openClients').addEventListener('click', function () {
-      var ids = problemClients();
-      var blocked = 0;
-      ids.forEach(function (id) {
-        var w = window.open(state.wellskyOrigin + '/clients/' + id + '/', '_blank');
-        if (!w) { blocked++; }
-      });
-      $('openStatus').textContent = blocked
-        ? blocked + ' of ' + ids.length + ' tabs were blocked. Allow pop-ups for this site and try again.'
-        : 'Opened ' + ids.length + ' client profile' + (ids.length === 1 ? '' : 's') + '.';
-    });
+    return list.sort(function (a, b) { return byClientDate(a.row, b.row); });
   }
 
-  function wireStandalone() {
-    var bm = $('bookmarklet');
-    bm.setAttribute('href', bookmarkletCode());
-    bm.addEventListener('click', function (e) {
-      e.preventDefault();
-      $('copyStatus').textContent = 'Drag this button to your bookmarks bar, then click it while you are on a WellSky page.';
-    });
-    $('copyBookmarklet').addEventListener('click', async function () {
-      var ok = await copyText(bookmarkletCode());
-      $('copyStatus').textContent = ok ? 'Bookmarklet code copied.' : 'Could not copy automatically. Right-click the button above and copy the link instead.';
-    });
-    $('copyHelper').addEventListener('click', async function () {
-      var ok = await copyText('(' + sbarCopyHelper.toString() + ')();');
-      $('helperStatus').textContent = ok ? 'Copy helper copied. Paste it into the console on the Billing page and press Enter.' : 'Could not copy the helper.';
-    });
-
-    setDefaultDates('manualFrom', 'manualTo');
-
-    $('manualRun').addEventListener('click', function () {
-      var range = readRange('manualFrom', 'manualTo');
-      if (range.error) { $('manualStatus').textContent = range.error; return; }
-      var raw = $('htmlInput').value;
-      if (!raw.trim()) { $('manualStatus').textContent = 'Paste the Billing HTML first.'; return; }
-      var doc = new DOMParser().parseFromString(raw, 'text/html');
-      var tables = doc.querySelectorAll('table.group');
-      if (!tables.length) { $('manualStatus').textContent = 'No Billing tables were found in that HTML.'; return; }
-      var parsed = parseTables(tables, function (td) { return td.getAttribute('data-sbar-auth') || ''; }, range);
-      $('manualStatus').textContent = '';
-      state.wellskyOrigin = DEFAULT_WELLSKY;
-      renderReport(buildReport(parsed, { from: range.from, to: range.to, pendingCarelogs: [], pendingItems: [], failedAuths: 0 }));
-    });
+  function planFor(it) {
+    var r = it.row, f = it.form;
+    if (!f) { return { error: 'Not loaded' }; }
+    var plan = { clientRate: '', authLabel: '', hours: null, hoursStr: null, already: false };
+    if (it.needsAuth) {
+      var opt = null;
+      it.options.forEach(function (o) { if (o.id === it.choice) { opt = o; } });
+      if (!opt) { return { error: 'Choose an auth' }; }
+      plan.clientRate = opt.id;
+      plan.authLabel = opt.label;
+    } else {
+      if (!r.authId) { return { error: 'Current auth ID not found' }; }
+      plan.clientRate = 'athz-' + r.authId;
+    }
+    if (it.needsHours) {
+      var unit = it.needsAuth
+        ? (unitFromText(plan.authLabel) || unitFromText(f.rateName))
+        : (unitFromText(r.auth ? r.auth.rate + ' ' + r.auth.payer : '') || unitFromText(f.rateName));
+      if (!unit) { return { error: 'Unknown service type for rounding' }; }
+      if (f.officialMins == null) { return { error: 'Could not read official times' }; }
+      var h = roundedHours(f.officialMins, unit);
+      if (Math.abs(h - Number(f.currentHours)) < 1e-6) { plan.already = true; }
+      else { plan.hours = h; plan.hoursStr = hoursString(h); }
+    }
+    if (!it.needsAuth && plan.hours == null) { return { error: 'Already correct', noop: true }; }
+    return plan;
   }
 
-  function wireEmbedded() {
-    document.body.classList.add('embedded');
-    $('setupView').classList.add('hidden');
-    $('manualView').classList.add('hidden');
-    $('runView').classList.remove('hidden');
-    $('closeBtn').classList.remove('hidden');
-    setDefaultDates('fromDate', 'toDate');
+  function isSelectable(it) { return it.state === 'ready' && !planFor(it).error; }
 
-    function send(msg) {
-      if (state.parentOrigin) { window.parent.postMessage(msg, state.parentOrigin); }
-    }
-    function setProgress(text, pct) {
-      $('progressWrap').classList.remove('hidden');
-      $('progressText').textContent = text;
-      $('progressBar').style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
-    }
-    function running(on) {
-      $('runBtn').disabled = on || !state.connected;
-      $('fromDate').disabled = on;
-      $('toDate').disabled = on;
-      $('runBtn').textContent = on ? 'Running...' : 'Run Report';
-    }
+  function selectedFixes() {
+    return (state.fixes || []).filter(function (it) { return it.checked && isSelectable(it); });
+  }
 
-    var currentRange = null;
-
-    window.addEventListener('message', function (e) {
-      if (e.source !== window.parent) { return; }
-      var msg = e.data || {};
-      if (msg.type === 'sbar-hello') {
-        if (!/^https:\/\/[a-z0-9-]+\.clearcareonline\.com$/i.test(e.origin)) { return; }
-        state.parentOrigin = e.origin;
-        state.wellskyOrigin = e.origin;
-        state.connected = true;
-        $('runStatus').textContent = '';
-        running(false);
+  async function prepareItem(it) {
+    var r = it.row;
+    var f = await loadForm(r.carelogId);
+    it.form = { currentHours: f.val('bill_total_hours'), officialMins: officialMinutes(f), rateName: f.rateName };
+    if (f.billFinalized !== 'false') { it.state = 'blocked'; it.message = 'Billing finalized'; return; }
+    if (it.needsAuth) {
+      if (!r.clientId || !r.date) { it.state = 'blocked'; it.message = 'Missing client or date'; return; }
+      var opts = await loadAuthOptions(r);
+      if (it.kinds.rn) { opts = opts.filter(function (o) { return !/EVAL|T1001/i.test(o.label); }); }
+      if (r.authId) { opts = opts.filter(function (o) { return o.id !== 'athz-' + r.authId; }); }
+      it.options = opts;
+      if (!opts.length) {
+        it.state = 'blocked';
+        it.message = it.kinds.rn ? 'No aide auth covers this date' : 'No auth covers this date';
         return;
       }
-      if (e.origin !== state.parentOrigin) { return; }
-      if (msg.type === 'sbar-progress') {
-        setProgress(msg.text, msg.pct);
-      } else if (msg.type === 'sbar-error') {
-        running(false);
-        $('progressWrap').classList.add('hidden');
-        $('runStatus').textContent = 'Error: ' + msg.message;
-      } else if (msg.type === 'sbar-data') {
-        var auths = msg.auths || {};
-        var doc = new DOMParser().parseFromString('<div>' + (msg.groups || []).join('\n') + '</div>', 'text/html');
-        var parsed = parseTables(doc.querySelectorAll('table.group'), function (td, url) { return auths[url] || ''; }, currentRange);
-        running(false);
-        $('progressWrap').classList.add('hidden');
-        $('runStatus').textContent = '';
-        renderReport(buildReport(parsed, {
-          from: currentRange.from, to: currentRange.to,
-          pendingCarelogs: msg.pendingCarelogs || [], pendingItems: msg.pendingItems || [],
-          failedAuths: msg.failedAuths || 0
-        }));
-      }
-    });
-
-    $('runBtn').addEventListener('click', function () {
-      var range = readRange('fromDate', 'toDate');
-      if (range.error) { $('runStatus').textContent = range.error; return; }
-      currentRange = range;
-      $('runStatus').textContent = '';
-      $('reportView').classList.add('hidden');
-      running(true);
-      setProgress('Starting...', 1);
-      send({ type: 'sbar-run', from: isoToWellSky(range.fromIso), to: isoToWellSky(range.toIso) });
-    });
-
-    $('closeBtn').addEventListener('click', function () { send({ type: 'sbar-close' }); });
-
-    window.parent.postMessage({ type: 'sbar-ready' }, '*');
-    setTimeout(function () {
-      if (!state.connected) {
-        $('runStatus').textContent = 'Could not connect to WellSky. Close this window and click the SB Auth Review bookmark again from a WellSky page.';
-      }
-    }, 6000);
+      if (opts.length === 1) { it.choice = opts[0].id; }
+    }
+    it.state = 'ready';
+    it.checked = !planFor(it).error;
   }
 
-  wireCommon();
-  if (EMBEDDED) { wireEmbedded(); } else { wireStandalone(); }
+  async function poolApp(items, size, fn) {
+    var next = 0, workers = [];
+    for (var w = 0; w < Math.min(size, items.length); w++) {
+      workers.push((async function () {
+        while (next < items.length) { var k = next++; await fn(items[k], k); }
+      })());
+    }
+    await Promise.all(workers);
+  }
 
-})();
+  function sleepApp(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function prepareFixes() {
+    if (state.preparing || state.applying) { return; }
+    var items = fixCandidates();
+    if (!items.length) { return; }
+    state.fixes = items;
+    state.preparing = true;
+    $('confirmBar').classList.add('hidden');
+    items.forEach(function (it) { it.state = 'loading'; });
+    $('fixStatus').textContent = 'Loading carelog details: 0 of ' + items.length + '...';
+    renderFix();
+    var done = 0;
+    await poolApp(items, 3, async function (it) {
+      try { await prepareItem(it); }
+      catch (e) { it.state = 'blocked'; it.message = 'Could not load: ' + ((e && e.message) || e); }
+      done++;
+      $('fixStatus').textContent = 'Loading carelog details: ' + done + ' of ' + items.length + '...';
+      if (done % 5 === 0 || done === items.length) { renderFix(); }
+    });
+    state.preparing = false;
+    var ready = items.filter(isSelectable).length;
+    var choose = items.filter(function (it) { return it.state === 'ready' && planFor(it).error === 'Choose an auth'; }).length;
+    var already = items.filter(function (it) { return it.state === 'ready' && planFor(it).noop; }).length;
+    var blocked = items.filter(function (it) { return it.state === 'blocked'; }).length;
+    var parts = [ready + ' ready'];
+    if (choose) { parts.push(choose + ' need an auth choice'); }
+    if (already) { parts.push(already + ' already correct'); }
+    if (blocked) { parts.push(blocked + ' can\u2019t be fixed automatically'); }
+    $('fixStatus').textContent = parts.join(' \u00b7 ') + '. Nothing has been saved.';
+    renderFix();
+  }
+
+  function buildBody(f, changes) {
+    var p = new URLSearchParams();
+    var hasNotes = false;
+    f.enabled.forEach(function (pair) {
+      var n = pair[0], v = pair[1];
+      if (n === 'notes') { hasNotes = true; }
+      if (n === 'client_rate') { v = changes.clientRate; }
+      if (changes.hoursStr != null) {
+        if (n === 'bill_total_hours') { v = changes.hoursStr; }
+        if (n === 'bill_official_end_date') { v = changes.endDate; }
+        if (n === 'bill_official_end_time') { v = changes.endTime; }
+      }
+      p.append(n, v);
+    });
+    if (!hasNotes) { p.append('notes', ''); }
+    f.disabled.forEach(function (pair) { p.append(pair[0], pair[1]); });
+    return p.toString();
+  }
+
+  function savedError(msg) { var e = new Error(msg); e.saved = true; return e; }
+
+  async function applyOne(it) {
+    var id = it.row.carelogId;
+    var f1 = await loadForm(id);
+    if (f1.billFinalized !== 'false') { throw new Error('Billing finalized'); }
+    if (f1.val('bill_total_hours') !== it.form.currentHours) {
+      throw new Error('Bill hours changed since preview (' + it.form.currentHours + ' \u2192 ' + f1.val('bill_total_hours') + '). Prepare fixes again.');
+    }
+    if (officialMinutes(f1) !== it.form.officialMins) { throw new Error('Official times changed since preview. Prepare fixes again.'); }
+    var plan = planFor(it);
+    if (plan.error) { throw new Error(plan.error); }
+    if (!f1.token) { throw new Error('No form token found.'); }
+
+    var changes = { clientRate: plan.clientRate, hoursStr: null };
+    if (plan.hours != null) {
+      var bs = toSecUTC(f1.val('bill_official_start_date'), f1.val('bill_official_start_time'));
+      if (bs === null) { throw new Error('Could not read the billing start time.'); }
+      var be = bs + Math.round(plan.hours * 3600);
+      changes.hoursStr = plan.hoursStr;
+      changes.endDate = fmtDateUTC(be);
+      changes.endTime = fmtTimeUTC(be);
+    }
+    var body = buildBody(f1, changes);
+
+    var v = await postCarelog(id, body + '&validate_only=true', f1.token);
+    if (v.success !== true) { throw new Error('WellSky check failed: ' + describe(v)); }
+    if (v.show_reason_code_dialog) { throw new Error('WellSky is asking for a reason code. Fix this one manually.'); }
+
+    var s = await postCarelog(id, body, f1.token);
+    if (s.success !== true) { throw new Error('Save failed: ' + describe(s)); }
+
+    var f2;
+    try { f2 = await loadForm(id); }
+    catch (e) { throw savedError('Saved, but could not reload to verify: ' + e.message); }
+
+    var problems = [];
+    var unchanged = ['patient', 'status', 'date_start', 'time_start', 'date_end', 'time_end',
+      'bill_official_start_date', 'bill_official_start_time',
+      'pay_total_hours', 'pay_official_start_date', 'pay_official_start_time', 'pay_official_end_date', 'pay_official_end_time',
+      'caregiver', 'pay_rate_method', 'caregiver_rate', 'pay_rate_custom_amount'];
+    if (changes.hoursStr == null) { unchanged.push('bill_total_hours', 'bill_official_end_date', 'bill_official_end_time'); }
+    unchanged.forEach(function (n) {
+      if (f2.val(n) !== f1.val(n)) { problems.push(n + ' changed (' + f1.val(n) + ' \u2192 ' + f2.val(n) + ')'); }
+    });
+    if (changes.hoursStr != null) {
+      if (Math.abs(Number(f2.val('bill_total_hours')) - plan.hours) > 1e-6) { problems.push('bill hours are ' + f2.val('bill_total_hours')); }
+      if (f2.val('bill_official_end_date') !== changes.endDate || f2.val('bill_official_end_time') !== changes.endTime) {
+        problems.push('billing end is ' + f2.val('bill_official_end_date') + ' ' + f2.val('bill_official_end_time'));
+      }
+    }
+    var authBefore = '', authAfter = '';
+    if (it.needsAuth) {
+      var m = /Authorization:\s*(.*?)\s*=>\s*(Auth:\s*#\S+|None)/i.exec(f2.latestChange);
+      if (!m) { problems.push('auth change not found in carelog history'); }
+      else {
+        authBefore = m[1];
+        authAfter = m[2];
+        if (/^None$/i.test(authAfter)) { problems.push('auth is now None'); }
+      }
+    }
+    if (problems.length) { throw savedError('Saved, but verification found: ' + problems.join('; ')); }
+    return { authBefore: authBefore, authAfter: authAfter, hoursBefore: f1.val('bill_total_hours'), hoursAfter: f2.val('bill_total_hours') };
+  }
+
+  function issueText(it) {
+    var out = [];
+    if (it.kinds.missing) { out.push('Missing auth'); }
+    if (it.kinds.outside) { out.push('Outside range'); }
+    if (it.kinds.rn) { out.push('RN auth'); }
+    if (it.kinds.partial) { out.push(it.row.issue || 'Partial units'); }
+    return out.join(', ');
+  }
+
+  function logLine(status, it, res, err) {
+    var r = it.row;
+    var plan = planFor(it);
+    var parts = [status, fmt(r.date), r.clientName, r.caregiver, r.time, 'Carelog ' + r.carelogId];
+    if (it.needsAuth) {
+      var before = res && res.authBefore ? res.authBefore : (r.hasAuth ? authCell(r) : 'None');
+      var after = res && res.authAfter ? res.authAfter : (plan.authLabel || '?');
+      parts.push('Auth: ' + before + ' -> ' + after);
+    }
+    if (res && res.hoursBefore !== res.hoursAfter) {
+      parts.push('Bill hours: ' + hrs(Number(res.hoursBefore)) + ' -> ' + hrs(Number(res.hoursAfter)));
+    } else if (!res && plan.hoursStr) {
+      parts.push('Bill hours: ' + hrs(Number(it.form.currentHours)) + ' -> ' + plan.hoursStr + ' (planned)');
+    }
+    if (err) { parts.push('Error: ' + err); }
+    return parts.join(' | ');
+  }
+
+  function writeLog() {
+    $('changeLog').value = state.log.join('\n');
+    $('logWrap').classList.toggle('hidden', !state.log.length);
+  }
+
+  async function runApply(list) {
+    if (!list.length || state.applying) { return; }
+    state.applying = true;
+    state.stopRequested = false;
+    $('closeBtn').disabled = true;
+    $('stopBtn').disabled = false;
+    $('stopBtn').textContent = 'Stop after this carelog';
+    var rep = state.report;
+    state.log.push('SB Auth Review change log \u2014 ' + new Date().toLocaleString() + ' \u2014 report ' + fmt(rep.meta.from) + ' to ' + fmt(rep.meta.to));
+    renderFix();
+
+    var saved = 0;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (state.stopRequested) {
+        for (var k = i; k < list.length; k++) { list[k].state = 'skipped'; }
+        state.log.push('STOPPED by user. ' + (list.length - i) + ' carelog(s) not attempted.');
+        break;
+      }
+      it.state = 'saving';
+      $('fixStatus').textContent = 'Saving ' + (i + 1) + ' of ' + list.length + '...';
+      renderFix();
+      try {
+        var res = await applyOne(it);
+        it.state = 'done';
+        it.result = res;
+        saved++;
+        state.log.push(logLine('VERIFIED', it, res, ''));
+      } catch (e) {
+        var msg = (e && e.message) || String(e);
+        it.state = 'failed';
+        it.message = msg;
+        if (e && e.saved) { saved++; }
+        state.log.push(logLine(e && e.saved ? 'SAVED - CHECK MANUALLY' : 'FAILED - NOT SAVED', it, null, msg));
+        for (var j = i + 1; j < list.length; j++) { list[j].state = 'skipped'; }
+        if (i + 1 < list.length) { state.log.push('STOPPED after a problem. ' + (list.length - i - 1) + ' carelog(s) not attempted.'); }
+        break;
+      }
+      renderFix();
+      writeLog();
+      await sleepApp(350);
+    }
+
+    state.log.push('');
+    state.applying = false;
+    $('closeBtn').disabled = false;
+    $('fixStatus').textContent = saved + ' of ' + list.length + ' carelog(s) saved. Re-run the report to confirm they no longer appear.';
+    writeLog();
+    renderFix();
+  }
+
+  function authFixCell(it) {
+    var r = it.row;
+    var current = r.hasAuth ? authCell(r) : 'None';
+    if (!it.needsAuth) { return esc(current) + ' <span class="muted">(keep)</span>'; }
+    if (it.state === 'done' && it.result && it.result.authAfter) {
+      return esc(it.result.authBefore || current) + ' &rarr; <strong>' + esc(it.result.authAfter) + '</strong>';
+    }
+    if (!it.form || it.state === 'loading') { return esc(current) + ' &rarr; &hellip;'; }
+    if (!it.options.length) { return esc(current) + ' &rarr; <span class="flag">none available</span>'; }
+    if (it.options.length === 1 || it.state !== 'ready' || state.applying) {
+      var sel = null;
+      it.options.forEach(function (o) { if (o.id === it.choice) { sel = o; } });
+      if (sel) { return esc(current) + ' &rarr; <strong>' + esc(sel.label) + '</strong>'; }
+    }
+    var opts = '<option value="">Choose an auth&hellip;</option

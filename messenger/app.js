@@ -12,7 +12,7 @@
   var AUTO_MS = 60000;            /* auto-refresh waits this long after the previous check finishes */
 
   /* Text length. WellSky sends "Subject: message" and cuts long texts off, sometimes a few
-     characters early, so messages are split SPLIT_MARGIN characters before the limit. */
+     characters early, so messages are split SPLIT_MARGIN characters before the limit (415 - 15 = 400). */
   var SMS_LIMIT = 415;
   var SPLIT_MARGIN = 15;
   var SPLIT_AT = SMS_LIMIT - SPLIT_MARGIN;
@@ -883,6 +883,7 @@
 
   function renderInbox() {
     var list = $('convoList');
+    var keepTop = list.scrollTop;
     clear(list);
     var q = state.inboxSearch.toLowerCase();
     var match = function (c) { return !q || c.name.toLowerCase().indexOf(q) > -1 || c.display.toLowerCase().indexOf(q) > -1; };
@@ -915,6 +916,7 @@
         list.appendChild(el('p', { class: 'empty', text: 'No caregivers match.' }));
       }
     }
+    list.scrollTop = keepTop;
   }
 
   function convoItem(c) {
@@ -1000,8 +1002,9 @@
 
     var msgs = state.threads[c.pid];
     var sig = c.pid + '|' + (c.textable ? 1 : 0) + '|' + (msgs ? msgs.map(function (m) { return m.id + ':' + m.status; }).join(',') : 'loading');
+    var box = $('threadMsgs');
+    var scrollTo = null;
     if (sig !== state.threadSig) {
-      var box = $('threadMsgs');
       var samePid = state.threadPid === c.pid;
       var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       var prevTop = box.scrollTop;
@@ -1028,7 +1031,7 @@
           ]));
         });
       }
-      if (!samePid || nearBottom) { box.scrollTop = box.scrollHeight; } else { box.scrollTop = prevTop; }
+      scrollTo = (!samePid || nearBottom) ? -1 : prevTop;   /* -1 = newest message; applied after the reply box is sized */
       state.threadSig = sig;
       state.threadPid = c.pid;
     }
@@ -1040,6 +1043,7 @@
       $('replyText').value = '';
     }
     updateReplyUI();
+    if (scrollTo !== null) { box.scrollTop = scrollTo < 0 ? box.scrollHeight : scrollTo; }
   }
 
   function updateReplyUI() {
@@ -1234,14 +1238,23 @@
   /* =====================================================================
      Wiring
      ===================================================================== */
+  /* Inbox tab: the date range + refresh buttons sit in the tabs row and the page fits the window.
+     New Message tab: those controls hide and the page scrolls normally. */
   function showTab(name) {
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       var on = t.getAttribute('data-tab') === name;
       t.classList.toggle('active', on);
       t.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    $('panel-inbox').classList.toggle('hidden', name !== 'inbox');
-    $('panel-compose').classList.toggle('hidden', name !== 'compose');
+    var inbox = name === 'inbox';
+    $('panel-inbox').classList.toggle('hidden', !inbox);
+    $('panel-compose').classList.toggle('hidden', inbox);
+    $('inboxTools').classList.toggle('hidden', !inbox);
+    $('appView').classList.toggle('fit', inbox);
+    if (inbox && state.activePid) {
+      var box = $('threadMsgs');
+      box.scrollTop = box.scrollHeight;
+    }
   }
 
   function bookmarkletCode() {

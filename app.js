@@ -1,0 +1,165 @@
+/* WSTools home page - lists the tools and gives each one a draggable bookmark.
+   To add a tool: create a folder with its own index.html (it must contain the standard
+   #bookmarklet install button), then add one entry to TOOLS below. */
+(function () {
+  'use strict';
+
+  var TOOLS = [
+    {
+      id: 'auth',
+      name: 'SB Auth Review',
+      tagline: 'Pre-billing authorization check',
+      path: 'auth/',
+      points: [
+        'Finds carelogs with RN, missing, out-of-range, or partial-unit auth problems.',
+        'Can apply the fixes in WellSky after you review and confirm them.',
+        'Run it before billing each week.'
+      ]
+    },
+    {
+      id: 'messenger',
+      name: 'WS Messenger',
+      tagline: 'Caregiver texting through WellSky',
+      path: 'messenger/',
+      points: [
+        'One inbox for every caregiver\u2019s texts, refreshed automatically.',
+        'Text one caregiver, or a group filtered by area, RN, or client.',
+        'Every message lists the scheduling team in Reply To.'
+      ]
+    }
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function el(tag, props, kids) {
+    var n = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (k) {
+        var v = props[k];
+        if (v == null || v === false) { return; }
+        if (k === 'class') { n.className = v; }
+        else if (k === 'text') { n.textContent = v; }
+        else if (k.slice(0, 2) === 'on') { n.addEventListener(k.slice(2), v); }
+        else { n.setAttribute(k, v === true ? '' : String(v)); }
+      });
+    }
+    (kids || []).forEach(function (c) {
+      if (c == null || c === false) { return; }
+      n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    });
+    return n;
+  }
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  /* Each tool's own page builds its bookmarklet and puts it on its #bookmarklet button.
+     Reading it from there keeps a single copy of every bookmarklet. */
+  function loadBookmarklet(tool) {
+    return new Promise(function (resolve, reject) {
+      var frame = document.createElement('iframe');
+      var timer = setTimeout(function () { finish(new Error('The tool page took too long to load.')); }, 15000);
+      var settled = false;
+      function finish(err, href) {
+        if (settled) { return; }
+        settled = true;
+        clearTimeout(timer);
+        frame.remove();
+        if (err) { reject(err); } else { resolve(href); }
+      }
+      frame.title = tool.name + ' (loading)';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden;';
+      frame.addEventListener('load', function () {
+        try {
+          var a = frame.contentDocument && frame.contentDocument.getElementById('bookmarklet');
+          var href = a ? a.getAttribute('href') : '';
+          if (href && href.indexOf('javascript:') === 0 && href.length > 200) { finish(null, href); }
+          else { finish(new Error('Could not find the bookmark on the ' + tool.name + ' page.')); }
+        } catch (e) {
+          finish(new Error('Could not read the ' + tool.name + ' page.'));
+        }
+      });
+      frame.src = new URL(tool.path, location.href).href;
+      document.body.appendChild(frame);
+    });
+  }
+
+  function buildCard(tool) {
+    var pill = el('a', {
+      class: 'bookmarklet', href: '#', title: 'Drag me to your bookmarks bar',
+      'aria-disabled': 'true'
+    }, [
+      el('img', { src: 'favicon.png', alt: '' }),
+      el('span', { text: tool.name })
+    ]);
+    var copyBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true, text: 'Copy code' });
+    var status = el('p', { class: 'hint status-line', 'aria-live': 'polite', text: 'Preparing...' });
+    var code = '';
+
+    function setStatus(text) { status.textContent = text; }
+
+    pill.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (pill.getAttribute('aria-disabled') === 'true') { setStatus('Still preparing this bookmark. Try again in a moment.'); return; }
+      setStatus('Drag this button to your bookmarks bar, then click it while you are on a WellSky page.');
+    });
+    copyBtn.addEventListener('click', async function () {
+      if (!code) { return; }
+      var ok = await copyText(code);
+      setStatus(ok ? 'Bookmarklet code copied.' : 'Could not copy automatically. Right-click the button and copy the link instead.');
+    });
+
+    function prepare() {
+      pill.setAttribute('aria-disabled', 'true');
+      copyBtn.disabled = true;
+      setStatus('Preparing...');
+      loadBookmarklet(tool).then(function (href) {
+        code = href;
+        pill.setAttribute('href', href);
+        pill.removeAttribute('aria-disabled');
+        copyBtn.disabled = false;
+        setStatus('');
+      }).catch(function (err) {
+        setStatus('');
+        status.appendChild(document.createTextNode((err && err.message ? err.message : 'Something went wrong.') + ' '));
+        status.appendChild(el('button', { type: 'button', class: 'link-btn', text: 'Try again', onclick: prepare }));
+      });
+    }
+
+    var card = el('article', { class: 'card tool-card', 'data-tool': tool.id }, [
+      el('div', { class: 'tool-head' }, [
+        el('img', { class: 'tool-icon', src: 'favicon.png', alt: '' }),
+        el('div', null, [
+          el('h2', { text: tool.name }),
+          el('p', { class: 'tool-tagline', text: tool.tagline })
+        ])
+      ]),
+      el('ul', { class: 'tool-points' }, tool.points.map(function (p) { return el('li', { text: p }); })),
+      el('div', { class: 'tool-install' }, [
+        el('div', { class: 'bookmarklet-row' }, [pill]),
+        copyBtn,
+        el('a', { class: 'btn btn-ghost btn-sm', href: tool.path, text: 'Open page' })
+      ]),
+      status
+    ]);
+    prepare();
+    return card;
+  }
+
+  var grid = $('tools');
+  grid.textContent = '';
+  TOOLS.forEach(function (tool) { grid.appendChild(buildCard(tool)); });
+})();

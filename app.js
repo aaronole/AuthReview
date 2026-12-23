@@ -7,6 +7,8 @@
 (function () {
   'use strict';
 
+  const WELLSKY = 'https://stonebridgesouth.clearcareonline.com';
+
   // ---------- Console helper (runs on the WellSky Billing page) ----------
   const HELPER = `(async () => {
   const cells = [...document.querySelectorAll('td.auth[data-ptip-url]')];
@@ -76,128 +78,4 @@
     const rows = [];
     doc.querySelectorAll('table.group').forEach(g => {
       const t = g.querySelector('span.group-title');
-      const client = t ? flipName(clean(t.textContent)) : '';
-      g.querySelectorAll('tr.carelog').forEach(r => {
-        const cls = r.className;
-        const cgA = r.querySelector('td.name a[href*="/profile/"]');
-        const dateTxt = clean(r.querySelector('td.date') && r.querySelector('td.date').textContent);
-        const dm = /^(\d{1,2})\/(\d{1,2})\s*(.*)$/.exec(dateTxt);
-        let date = null, time = '';
-        if (dm) {
-          const mo = +dm[1];
-          const y = startMonth && mo < startMonth - 6 ? startYear + 1 : (startMonth && mo > startMonth + 6 ? startYear - 1 : startYear);
-          date = new Date(y, mo - 1, +dm[2]); time = dm[3];
-        }
-        const authTd = r.querySelector('td.auth');
-        const url = authTd && authTd.getAttribute('data-ptip-url');
-        const info = authTd && authTd.getAttribute('data-auth-info');
-        let aStart = null, aEnd = null, rateName = '';
-        if (info) {
-          const rm = /(\d{1,2}\/\d{1,2}\/\d{2,4})\s*-\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/.exec(info);
-          if (rm) { aStart = parseDate(rm[1]); aEnd = parseDate(rm[2]); }
-          const rn = /at a rate of\s*(.+?)(?:\s*\||$)/i.exec(info); if (rn) rateName = clean(rn[1]);
-        }
-        const cm = /carelog_(\d+)/.exec(cls);
-        rows.push({
-          id: cm ? cm[1] : '', client, caregiver: cgA ? clean(cgA.textContent) : '',
-          date, time, notBillable: /\bnot-billable\b/.test(cls),
-          hasAuth: !!url, authId: url ? url.split('/').filter(Boolean).slice(-2, -1)[0] : '',
-          hasInfo: !!info, aStart, aEnd, rateName,
-          rate: clean(r.querySelector('td.rate') && r.querySelector('td.rate').textContent)
-        });
-      });
-    });
-    return rows;
-  }
-
-  function buildReport(rows) {
-    const billable = rows.filter(r => !r.notBillable);
-    const withAuth = billable.filter(r => r.hasAuth);
-    const enriched = withAuth.filter(r => r.hasInfo).length;
-    const missing = billable.filter(r => !r.hasAuth)
-      .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
-    const outside = withAuth.filter(r => r.date && r.aStart && r.aEnd && (r.date < r.aStart || r.date > r.aEnd))
-      .sort((a, b) => a.client.localeCompare(b.client) || a.date - b.date);
-    const rn = withAuth.filter(r => RN_RATE.test(r.rateName))
-      .sort((a, b) => a.caregiver.localeCompare(b.caregiver) || a.date - b.date);
-    return { total: rows.length, billable: billable.length, withAuth: withAuth.length, enriched, missing, outside, rn };
-  }
-
-  // ---------- Rendering ----------
-  function renderSummary(d) {
-    $('summary').innerHTML = [
-      [d.total, 'Carelogs on page'], [d.billable, 'Billable carelogs'],
-      [d.rn.length, 'RN auth carelogs'], [d.outside.length, 'Outside auth range'], [d.missing.length, 'Missing auth']
-    ].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('');
-    $('c-rn').textContent = d.rn.length; $('c-outside').textContent = d.outside.length; $('c-missing').textContent = d.missing.length;
-    const w = $('warn');
-    if (d.withAuth && d.enriched < d.withAuth) {
-      w.classList.remove('hidden');
-      w.innerHTML = d.enriched === 0
-        ? '<strong>Auth details not included.</strong> RN Carelogs and Outside Range need each auth\'s date range and rate, which the Billing page only loads on hover. Use the helper on the start screen to copy the HTML with auth details. Missing Auth is complete.'
-        : `<strong>Auth details missing for ${d.withAuth - d.enriched} of ${d.withAuth} carelogs.</strong> Those carelogs couldn't be checked for RN or range issues.`;
-    } else w.classList.add('hidden');
-  }
-
-  function renderFilters() {
-    const wrap = $('filterWrap');
-    if (state.tab !== 'rn' || !state.data.rn.length) { wrap.innerHTML = ''; return; }
-    const counts = {};
-    state.data.rn.forEach(r => { counts[r.caregiver] = (counts[r.caregiver] || 0) + 1; });
-    const names = Object.keys(counts).sort();
-    wrap.innerHTML = '<div class="label">Filter by caregiver (select one or more)</div>' +
-      `<button type="button" class="chip ${state.rnFilter.size ? '' : 'on'}" data-name="">All <small>${state.data.rn.length}</small></button>` +
-      names.map(n => `<button type="button" class="chip ${state.rnFilter.has(n) ? 'on' : ''}" data-name="${esc(n)}" aria-pressed="${state.rnFilter.has(n)}">${esc(n)} <small>${counts[n]}</small></button>`).join('');
-  }
-
-  function renderTable() {
-    const d = state.data; let cols, list;
-    if (state.tab === 'rn') {
-      list = state.rnFilter.size ? d.rn.filter(r => state.rnFilter.has(r.caregiver)) : d.rn;
-      cols = [['Clock In Date', r => fmt(r.date)], ['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Auth Rate', r => r.rateName]];
-    } else if (state.tab === 'outside') {
-      list = d.outside;
-      cols = [['Clock In Date', r => fmt(r.date)], ['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Start Date', r => fmt(r.aStart)], ['End Date', r => fmt(r.aEnd)]];
-    } else {
-      list = d.missing;
-      cols = [['Client Name', r => r.client], ['Caregiver Name', r => r.caregiver], ['Clock In', r => fmt(r.date) + ' ' + r.time]];
-    }
-    const head = '<thead><tr>' + cols.map(c => `<th>${c[0]}</th>`).join('') + '</tr></thead>';
-    const body = list.length
-      ? list.map(r => '<tr>' + cols.map(c => `<td>${esc(c[1](r) || '')}</td>`).join('') + '</tr>').join('')
-      : `<tr><td class="empty" colspan="${cols.length}">No carelogs in this section.</td></tr>`;
-    $('table').innerHTML = head + '<tbody>' + body + '</tbody>';
-  }
-
-  function render() {
-    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
-    renderFilters(); renderTable();
-  }
-
-  // ---------- Events ----------
-  $('runBtn').addEventListener('click', () => {
-    const html = $('htmlInput').value; const msg = $('inputMsg'); msg.textContent = '';
-    if (!html.trim()) { msg.textContent = 'Paste the Billing page HTML first.'; return; }
-    let rows;
-    try { rows = parseBilling(html); } catch (e) { msg.textContent = 'Could not read that HTML.'; return; }
-    if (!rows.length) { msg.textContent = 'No carelogs found. Make sure you copied the full Billing page HTML.'; return; }
-    state.data = buildReport(rows); state.tab = 'rn'; state.rnFilter.clear();
-    renderSummary(state.data); render();
-    $('inputView').classList.add('hidden'); $('reportView').classList.remove('hidden'); $('resetBtn').classList.remove('hidden');
-  });
-  $('resetBtn').addEventListener('click', () => {
-    $('htmlInput').value = ''; state.data = null;
-    $('reportView').classList.add('hidden'); $('resetBtn').classList.add('hidden'); $('inputView').classList.remove('hidden');
-  });
-  $('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { state.tab = b.dataset.tab; render(); } });
-  $('filterWrap').addEventListener('click', e => {
-    const b = e.target.closest('.chip'); if (!b) return;
-    const n = b.dataset.name;
-    if (!n) state.rnFilter.clear(); else if (state.rnFilter.has(n)) state.rnFilter.delete(n); else state.rnFilter.add(n);
-    render();
-  });
-  $('copyHelper').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(HELPER); $('helperMsg').textContent = 'Helper copied.'; }
-    catch (e) { $('helperMsg').textContent = 'Copy failed. Your browser blocked clipboard access.'; }
-  });
-})();
+      const client = t ? flipName(

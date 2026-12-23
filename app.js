@@ -349,12 +349,6 @@
     return info;
   }
 
-  function authIdFromUrl(u) {
-    if (!u) { return ''; }
-    var m = /authorization-info-from-carelog\/\d+\/(\d+)/.exec(u) || /\/(\d+)\/?(?:\?.*)?$/.exec(u);
-    return m ? m[1] : '';
-  }
-
   function parseTables(tables, authLookup, range) {
     var rows = [];
     var stats = { authMissingDetails: 0, notBillable: 0 };
@@ -390,7 +384,6 @@
           time: dm ? dm[3] : dateText,
           hours: Math.round((reg + ot + dot) * 10000) / 10000,
           hasAuth: !!authUrl,
-          authId: authIdFromUrl(authUrl),
           auth: auth,
           authShort: authTd ? clean(authTd.textContent) : '',
           rateCell: clean((tr.querySelector('td.rate') || {}).textContent)
@@ -689,6 +682,13 @@
     return extractAuthOptions(j);
   }
 
+  // True if an auth-lookup label like "Auth: #H3975382 - MCAID - S9122 HHA" is for this auth number.
+  function labelHasAuthNumber(label, number) {
+    if (!label || !number) { return false; }
+    var safe = String(number).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('#\\s*' + safe + '(?![A-Za-z0-9])', 'i').test(label);
+  }
+
   /* =====================================================================
      Rounding (official times, seconds ignored, > half rounds up, min 1 unit)
      ===================================================================== */
@@ -733,7 +733,7 @@
       if (!r.carelogId) { return; }
       var it = map[r.carelogId];
       if (!it) {
-        it = { key: r.carelogId, row: r, kinds: {}, options: [], choice: '', checked: false, state: 'pending', message: '', form: null, result: null };
+        it = { key: r.carelogId, row: r, kinds: {}, options: [], choice: '', currentRate: '', checked: false, state: 'pending', message: '', form: null, result: null };
         map[r.carelogId] = it;
         list.push(it);
       }
@@ -761,8 +761,8 @@
       plan.clientRate = opt.id;
       plan.authLabel = opt.label;
     } else {
-      if (!r.authId) { return { error: 'Current auth ID not found' }; }
-      plan.clientRate = 'athz-' + r.authId;
+      if (!it.currentRate) { return { error: 'Current auth not found' }; }
+      plan.clientRate = it.currentRate;
     }
     if (it.needsHours) {
       var unit = it.needsAuth
@@ -795,11 +795,14 @@
     var f = await loadForm(r.carelogId);
     it.form = { currentHours: f.val('bill_total_hours'), officialMins: officialMinutes(f), rateName: f.rateName };
     if (f.billFinalized !== 'false') { it.state = 'blocked'; it.message = 'Billing finalized'; return; }
+    if (!r.clientId || !r.date) { it.state = 'blocked'; it.message = 'Missing client or date'; return; }
+
+    var all = await loadAuthOptions(r);
+    var currentNum = r.auth ? r.auth.number : '';
+
     if (it.needsAuth) {
-      if (!r.clientId || !r.date) { it.state = 'blocked'; it.message = 'Missing client or date'; return; }
-      var opts = await loadAuthOptions(r);
+      var opts = all.filter(function (o) { return !(currentNum && labelHasAuthNumber(o.label, currentNum)); });
       if (it.kinds.rn) { opts = opts.filter(function (o) { return !/EVAL|T1001/i.test(o.label); }); }
-      if (r.authId) { opts = opts.filter(function (o) { return o.id !== 'athz-' + r.authId; }); }
       it.options = opts;
       if (!opts.length) {
         it.state = 'blocked';
@@ -807,6 +810,15 @@
         return;
       }
       if (opts.length === 1) { it.choice = opts[0].id; }
+    } else {
+      var cur = null;
+      all.forEach(function (o) { if (currentNum && labelHasAuthNumber(o.label, currentNum)) { cur = o; } });
+      if (!cur) {
+        it.state = 'blocked';
+        it.message = 'Current auth ' + (currentNum ? '#' + currentNum + ' ' : '') + 'not found in WellSky for this date';
+        return;
+      }
+      it.currentRate = cur.id;
     }
     it.state = 'ready';
     it.checked = !planFor(it).error;
@@ -899,12 +911,16 @@
     }
     var body = buildBody(f1, changes);
 
-    var v = await postCarelog(id, body + '&validate_only=true', f1.token);
-    if (v.success !== true) { throw new Error('WellSky check failed: ' + describe(v)); }
+    var v;
+    try { v = await postCarelog(id, body + '&validate_only=true', f1.token); }
+    catch (e) { throw new Error('WellSky check step: ' + e.message + ' (client_rate sent: ' + plan.clientRate + ')'); }
+    if (v.success !== true) { throw new Error('WellSky check failed: ' + describe(v) + ' (client_rate sent: ' + plan.clientRate + ')'); }
     if (v.show_reason_code_dialog) { throw new Error('WellSky is asking for a reason code. Fix this one manually.'); }
 
-    var s = await postCarelog(id, body, f1.token);
-    if (s.success !== true) { throw new Error('Save failed: ' + describe(s)); }
+    var s;
+    try { s = await postCarelog(id, body, f1.token); }
+    catch (e) { throw savedError('Save step: ' + e.message + '. It may or may not have saved.'); }
+    if (s.success !== true) { throw savedError('Save step did not report success: ' + describe(s) + '. It may or may not have saved.'); }
 
     var f2;
     try { f2 = await loadForm(id); }
@@ -982,7 +998,7 @@
     state.log.push('SB Auth Review change log \u2014 ' + new Date().toLocaleString() + ' \u2014 report ' + fmt(rep.meta.from) + ' to ' + fmt(rep.meta.to));
     renderFix();
 
-    var saved = 0;
+    var verified = 0;
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
       if (state.stopRequested) {
@@ -997,14 +1013,13 @@
         var res = await applyOne(it);
         it.state = 'done';
         it.result = res;
-        saved++;
+        verified++;
         state.log.push(logLine('VERIFIED', it, res, ''));
       } catch (e) {
         var msg = (e && e.message) || String(e);
         it.state = 'failed';
         it.message = msg;
-        if (e && e.saved) { saved++; }
-        state.log.push(logLine(e && e.saved ? 'SAVED - CHECK MANUALLY' : 'FAILED - NOT SAVED', it, null, msg));
+        state.log.push(logLine(e && e.saved ? 'CHECK MANUALLY' : 'FAILED - NOT SAVED', it, null, msg));
         for (var j = i + 1; j < list.length; j++) { list[j].state = 'skipped'; }
         if (i + 1 < list.length) { state.log.push('STOPPED after a problem. ' + (list.length - i - 1) + ' carelog(s) not attempted.'); }
         break;
@@ -1017,7 +1032,7 @@
     state.log.push('');
     state.applying = false;
     $('closeBtn').disabled = false;
-    $('fixStatus').textContent = saved + ' of ' + list.length + ' carelog(s) saved. Re-run the report to confirm they no longer appear.';
+    $('fixStatus').textContent = verified + ' of ' + list.length + ' carelog(s) saved and verified. Re-run the report to confirm they no longer appear.';
     writeLog();
     renderFix();
   }

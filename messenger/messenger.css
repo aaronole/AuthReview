@@ -33,17 +33,7 @@ textarea.msg-text {
 
 /* ---------- Inbox controls ---------- */
 .run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.auto-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--muted);
-  cursor: pointer;
-}
-.auto-toggle input { width: 16px; height: 16px; accent-color: var(--brand-600); cursor: pointer; }
+.session-bad { color: var(--bad); font-weight: 600; }
 
 /* ---------- Inbox ---------- */
 .inbox-grid {
@@ -150,6 +140,33 @@ textarea.msg-text {
 .reply-box { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px 18px; border-top: 1px solid var(--border); }
 .reply-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .reply-actions .hint { margin: 0; }
+
+/* ---------- Split message preview ---------- */
+.split-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+.split-title { margin: 0; font-size: 13.5px; font-weight: 700; }
+.split-part {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.split-label { font-size: 12px; font-weight: 700; color: var(--muted); }
+.split-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.split-subject { font-weight: 700; color: var(--muted); }
 
 /* ---------- New Message ---------- */
 .recip-wrap { max-height: 52vh; overflow-y: auto; }

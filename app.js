@@ -10,8 +10,118 @@
   'use strict';
 
   const WELLSKY = 'https://stonebridgesouth.clearcareonline.com';
+  const APP_URL = location.origin + location.pathname;
+  const EMBED = window.parent !== window && new URLSearchParams(location.search).get('embed') === '1';
 
-  // ---------- Console helper (runs on the WellSky Billing page) ----------
+  // ---------- Bookmarklet (runs on a WellSky page; never runs here) ----------
+  // Opens this app in a full-screen frame on top of WellSky. When you click Run Report,
+  // it fetches the billing carelogs + auth details with your WellSky login and hands them to the app.
+  function sbarBookmarklet(APP) {
+    var HOST = 'stonebridgesouth.clearcareonline.com';
+    if (location.hostname !== HOST) {
+      if (confirm('SB Auth Review runs on WellSky. Open WellSky now? (Log in if needed, then click the bookmark again.)')) location.href = 'https://' + HOST + '/dashboard/';
+      return;
+    }
+    var APP_ORIGIN = new URL(APP).origin;
+    var old = document.getElementById('sbar-overlay');
+    if (old) old.remove();
+    var ov = document.createElement('div');
+    ov.id = 'sbar-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#f4f6fa';
+    var fr = document.createElement('iframe');
+    fr.src = APP + '?embed=1';
+    fr.style.cssText = 'width:100%;height:100%;border:0;display:block';
+    ov.appendChild(fr);
+    document.body.appendChild(ov);
+    var running = false;
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var send = function (msg) { if (fr.contentWindow) fr.contentWindow.postMessage(msg, APP_ORIGIN); };
+    var progress = function (t) { send({ type: 'sbar-progress', text: t }); };
+    var cookie = function (n) { var m = document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : ''; };
+    var pool = async function (items, size, fn) {
+      var i = 0;
+      var worker = async function () { while (i < items.length) { var it = items[i++]; await fn(it); } };
+      var ws = []; for (var k = 0; k < size; k++) ws.push(worker());
+      await Promise.all(ws);
+    };
+    var authIdOf = function (u) { return u.split('/').filter(Boolean).slice(-2, -1)[0]; };
+    var toText = function (t) {
+      var d = document.createElement('div');
+      d.innerHTML = String(t).replace(/<br\s*\/?>/gi, ' | ');
+      return d.textContent.replace(/\s+/g, ' ').trim();
+    };
+
+    async function collect(from, to) {
+      progress('Loading client list…');
+      var pr = await fetch('/accounting/billing/', { credentials: 'same-origin' });
+      var page = await pr.text();
+      var ids = [], re = /new PatientGroup\('(\d+)'/g, m;
+      while ((m = re.exec(page))) if (ids.indexOf(m[1]) < 0) ids.push(m[1]);
+      if (!ids.length) throw new Error('Could not find the client list on the Billing page. Make sure you are logged in to WellSky.');
+
+      var chunks = [];
+      for (var i = 0; i < ids.length; i += 12) chunks.push(ids.slice(i, i + 12));
+      var tables = [], done = 0, pendingChunks = 0;
+      await pool(chunks, 4, async function (ch) {
+        for (var attempt = 0; attempt < 6; attempt++) {
+          var q = new URLSearchParams();
+          q.append('from_date', from); q.append('to_date', to); q.append('billing_type', '');
+          ch.forEach(function (id) { q.append('ids[]', id); });
+          q.append('filter_by_clients', 'false'); q.append('_', String(Date.now()));
+          var r = await fetch('/accounting/billing/patient/?' + q.toString(), {
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest' }
+          });
+          if (!r.ok) throw new Error('WellSky billing request failed (HTTP ' + r.status + ').');
+          if ((r.headers.get('content-type') || '').indexOf('json') < 0) throw new Error('WellSky did not return billing data. Your session may have expired; log in again and retry.');
+          var j = await r.json();
+          var pending = (j.pending_carelogs_ids || []).length + (j.pending_items_ids || []).length;
+          if (pending && attempt < 5) { await sleep(3000); continue; }
+          if (pending) pendingChunks++;
+          (j.groups || []).forEach(function (g) { tables.push(g.table_html); });
+          break;
+        }
+        done++;
+        progress('Loading carelogs: ' + done + ' / ' + chunks.length + ' batches');
+      });
+
+      var doc = document.implementation.createHTMLDocument('billing');
+      doc.body.innerHTML = '<select name="period"><option value="' + from + '---' + to + '" selected>' + from + ' - ' + to + '</option></select>' + tables.join('\n');
+
+      var cells = Array.prototype.slice.call(doc.querySelectorAll('td.auth[data-ptip-url]'));
+      var urls = new Map();
+      cells.forEach(function (c) { var u = c.getAttribute('data-ptip-url'); var id = authIdOf(u); if (!urls.has(id)) urls.set(id, u); });
+      var aids = Array.from(urls.keys()), info = {}, adone = 0;
+      await pool(aids, 6, async function (id) {
+        try {
+          var r = await fetch(urls.get(id), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+          info[id] = toText(await r.text());
+        } catch (e) { info[id] = ''; }
+        adone++;
+        if (adone % 10 === 0 || adone === aids.length) progress('Loading auth details: ' + adone + ' / ' + aids.length);
+      });
+      cells.forEach(function (c) { c.setAttribute('data-auth-info', info[authIdOf(c.getAttribute('data-ptip-url'))] || ''); });
+      return { html: doc.documentElement.outerHTML, pendingChunks: pendingChunks };
+    }
+
+    function close() { window.removeEventListener('message', onMsg); ov.remove(); }
+    async function onMsg(e) {
+      if (e.origin !== APP_ORIGIN || e.source !== fr.contentWindow) return;
+      var d = e.data || {};
+      if (d.type === 'sbar-ready') send({ type: 'sbar-init', from: cookie('bill_from_date'), to: cookie('bill_to_date') });
+      else if (d.type === 'sbar-close') close();
+      else if (d.type === 'sbar-run' && !running) {
+        running = true;
+        try { var res = await collect(d.from, d.to); send({ type: 'sbar-data', html: res.html, pendingChunks: res.pendingChunks }); }
+        catch (err) { send({ type: 'sbar-error', message: String((err && err.message) || err) }); }
+        running = false;
+      }
+    }
+    window.addEventListener('message', onMsg);
+  }
+  const BOOKMARKLET = 'javascript:' + encodeURIComponent('(' + sbarBookmarklet.toString() + ')(' + JSON.stringify(APP_URL) + ');void 0');
+
+  // ---------- Console helper (manual option; runs on the WellSky Billing page) ----------
   const HELPER = `(async () => {
   const cells = [...document.querySelectorAll('td.auth[data-ptip-url]')];
   const authId = c => c.getAttribute('data-ptip-url').split('/').filter(Boolean).slice(-2, -1)[0];
@@ -59,7 +169,7 @@
   const WHOLE_RATE = /S9122/i;          // S9122: whole hours only
 
   const $ = id => document.getElementById(id);
-  const state = { data: null, tab: 'rn', rnFilter: new Set() };
+  const state = { data: null, tab: 'rn', rnFilter: new Set(), extraWarn: '' };
 
   // ---------- Helpers ----------
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
@@ -168,8 +278,6 @@
     const btn = $('openProfilesBtn');
     btn.textContent = `Open client profiles (${list.length})`;
     btn.disabled = !list.length;
-    btn.style.opacity = list.length ? '' : '.5';
-    btn.style.cursor = list.length ? '' : 'not-allowed';
     $('openHint').textContent = state.rnFilter.size
       ? `Includes Missing Auth, Outside Range, Partial Units, and RN carelogs for ${state.rnFilter.size} selected caregiver${state.rnFilter.size > 1 ? 's' : ''}.`
       : 'Includes Missing Auth, Outside Range, and Partial Units. Select caregivers on the RN tab to include their RN carelogs.';
@@ -194,13 +302,15 @@
     ].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('');
     $('c-rn').textContent = d.rn.length; $('c-outside').textContent = d.outside.length;
     $('c-missing').textContent = d.missing.length; $('c-partial').textContent = d.partial.length;
-    const w = $('warn');
+    const notes = [];
     if (d.withAuth && d.enriched < d.withAuth) {
-      w.classList.remove('hidden');
-      w.innerHTML = d.enriched === 0
-        ? '<strong>Auth details not included.</strong> RN Carelogs, Outside Range, and Partial Units need each auth\'s date range and rate, which the Billing page only loads on hover. Use the helper on the start screen to copy the HTML with auth details. Missing Auth is complete.'
-        : `<strong>Auth details missing for ${d.withAuth - d.enriched} of ${d.withAuth} carelogs.</strong> Those carelogs couldn't be checked for RN, range, or partial unit issues.`;
-    } else w.classList.add('hidden');
+      notes.push(d.enriched === 0
+        ? '<strong>Auth details not included.</strong> RN Carelogs, Outside Range, and Partial Units need each auth\'s date range and rate, which the Billing page only loads on hover. Use the bookmarklet or the helper on the start screen. Missing Auth is complete.'
+        : `<strong>Auth details missing for ${d.withAuth - d.enriched} of ${d.withAuth} carelogs.</strong> Those carelogs couldn't be checked for RN, range, or partial unit issues.`);
+    }
+    if (state.extraWarn) notes.push(state.extraWarn);
+    const w = $('warn');
+    if (notes.length) { w.innerHTML = notes.join('<br>'); w.classList.remove('hidden'); } else w.classList.add('hidden');
   }
 
   function renderFilters() {
@@ -241,21 +351,32 @@
     renderOpenBar(); renderFilters(); renderTable();
   }
 
-  // ---------- Events ----------
-  $('runBtn').addEventListener('click', () => {
-    const html = $('htmlInput').value; const msg = $('inputMsg'); msg.textContent = '';
-    if (!html.trim()) { msg.textContent = 'Paste the Billing page HTML first.'; return; }
+  // Shared: parse HTML and show the report. Returns an error message, or '' on success.
+  function runReport(html) {
+    if (!html || !html.trim()) return 'Paste the Billing page HTML first.';
     let rows;
-    try { rows = parseBilling(html); } catch (e) { msg.textContent = 'Could not read that HTML.'; return; }
-    if (!rows.length) { msg.textContent = 'No carelogs found. Make sure you copied the full Billing page HTML.'; return; }
+    try { rows = parseBilling(html); } catch (e) { return 'Could not read that HTML.'; }
+    if (!rows.length) return 'No carelogs found for those dates.';
     state.data = buildReport(rows); state.tab = 'rn'; state.rnFilter.clear();
     renderSummary(state.data); render();
-    $('inputView').classList.add('hidden'); $('reportView').classList.remove('hidden'); $('resetBtn').classList.remove('hidden');
+    $('inputView').classList.add('hidden'); $('embedView').classList.add('hidden');
+    $('reportView').classList.remove('hidden'); $('resetBtn').classList.remove('hidden');
+    return '';
+  }
+
+  function showStart() {
+    state.data = null; state.extraWarn = '';
+    $('reportView').classList.add('hidden'); $('resetBtn').classList.add('hidden');
+    if (EMBED) { $('embedView').classList.remove('hidden'); $('embedRun').disabled = false; $('progress').textContent = ''; }
+    else { $('htmlInput').value = ''; $('inputView').classList.remove('hidden'); }
+  }
+
+  // ---------- Events: manual paste ----------
+  $('runBtn').addEventListener('click', () => {
+    state.extraWarn = '';
+    $('inputMsg').textContent = runReport($('htmlInput').value);
   });
-  $('resetBtn').addEventListener('click', () => {
-    $('htmlInput').value = ''; state.data = null;
-    $('reportView').classList.add('hidden'); $('resetBtn').classList.add('hidden'); $('inputView').classList.remove('hidden');
-  });
+  $('resetBtn').addEventListener('click', showStart);
   $('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { state.tab = b.dataset.tab; render(); } });
   $('filterWrap').addEventListener('click', e => {
     const b = e.target.closest('.chip'); if (!b) return;
@@ -267,4 +388,57 @@
     try { await navigator.clipboard.writeText(HELPER); $('helperMsg').textContent = 'Helper copied.'; }
     catch (e) { $('helperMsg').textContent = 'Copy failed. Your browser blocked clipboard access.'; }
   });
+
+  // ---------- Events: bookmarklet setup ----------
+  $('bmLink').setAttribute('href', BOOKMARKLET);
+  $('bmLink').addEventListener('click', e => { e.preventDefault(); $('bmMsg').textContent = 'Drag this button to your bookmarks bar instead of clicking it.'; });
+  $('copyBm').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(BOOKMARKLET); $('bmMsg').textContent = 'Bookmarklet code copied.'; }
+    catch (e) { $('bmMsg').textContent = 'Copy failed. Your browser blocked clipboard access.'; }
+  });
+
+  // ---------- Embedded mode (opened by the bookmarklet on top of WellSky) ----------
+  const DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+  const toParent = msg => window.parent.postMessage(msg, WELLSKY);
+
+  if (EMBED) {
+    $('inputView').classList.add('hidden');
+    $('embedView').classList.remove('hidden');
+    $('closeBtn').classList.remove('hidden');
+    $('closeBtn').addEventListener('click', () => toParent({ type: 'sbar-close' }));
+
+    $('embedRun').addEventListener('click', () => {
+      const from = clean($('fromDate').value), to = clean($('toDate').value);
+      const fm = DATE_RE.exec(from), tm = DATE_RE.exec(to);
+      if (!fm || !tm) { $('embedMsg').textContent = 'Enter both dates as MM/DD/YYYY.'; return; }
+      const fd = new Date(+fm[3], +fm[1] - 1, +fm[2]), td = new Date(+tm[3], +tm[1] - 1, +tm[2]);
+      if (fd > td) { $('embedMsg').textContent = 'The From date must be on or before the To date.'; return; }
+      $('embedMsg').textContent = '';
+      $('embedRun').disabled = true;
+      $('progress').textContent = 'Starting…';
+      toParent({ type: 'sbar-run', from, to });
+    });
+
+    window.addEventListener('message', e => {
+      if (e.origin !== WELLSKY || e.source !== window.parent) return;
+      const d = e.data || {};
+      if (d.type === 'sbar-init') {
+        if (!$('fromDate').value && d.from) $('fromDate').value = d.from;
+        if (!$('toDate').value && d.to) $('toDate').value = d.to;
+      } else if (d.type === 'sbar-progress') {
+        $('progress').textContent = d.text || '';
+      } else if (d.type === 'sbar-data') {
+        state.extraWarn = d.pendingChunks
+          ? `<strong>WellSky was still processing some carelogs</strong> in ${d.pendingChunks} batch${d.pendingChunks > 1 ? 'es' : ''}. Run the report again in a minute to make sure nothing was missed.`
+          : '';
+        const err = runReport(d.html);
+        if (err) { $('embedMsg').textContent = err; $('embedRun').disabled = false; $('progress').textContent = ''; }
+      } else if (d.type === 'sbar-error') {
+        $('embedMsg').textContent = d.message || 'Something went wrong.';
+        $('embedRun').disabled = false;
+        $('progress').textContent = '';
+      }
+    });
+    toParent({ type: 'sbar-ready' });
+  }
 })();

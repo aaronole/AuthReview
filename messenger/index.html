@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WS Messenger</title>
+  <meta name="theme-color" content="#1C5063">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="apple-touch-icon" href="../favicon.png">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="messenger.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../favicon.png" alt="" class="brand-logo">
+        <div>
+          <h1>WS Messenger</h1>
+          <p class="brand-sub">Caregiver texting through WellSky</p>
+        </div>
+      </div>
+      <button type="button" id="closeBtn" class="btn btn-on-dark hidden">Close &#x2715;</button>
+    </header>
+
+    <main class="content">
+      <!-- ===== Standalone page (GitHub Pages) ===== -->
+      <section id="setupView" class="card">
+        <h2>Run it from WellSky</h2>
+        <ol class="steps">
+          <li>
+            Drag this button to your bookmarks / favorites bar:
+            <div class="bookmarklet-row">
+              <a id="bookmarklet" class="bookmarklet" href="#" title="Drag me to your bookmarks bar">
+                <img src="../favicon.png" alt="">
+                <span>WS Messenger</span>
+              </a>
+            </div>
+          </li>
+          <li>Log in to WellSky, then click the bookmark from any WellSky page.</li>
+          <li>Your inbox loads automatically. Use <strong>New Message</strong> to text a group.</li>
+        </ol>
+        <p class="hint">
+          Can't drag it?
+          <button type="button" id="copyBookmarklet" class="link-btn">Copy the bookmarklet code</button>,
+          bookmark any page, then replace that bookmark's address with the copied code.
+        </p>
+        <p class="hint status-line" id="copyStatus" aria-live="polite"></p>
+      </section>
+
+      <!-- ===== Embedded: connecting ===== -->
+      <section id="connectView" class="card hidden">
+        <p id="connectStatus" class="hint" aria-live="polite">Connecting to WellSky...</p>
+        <div id="connectProgress" class="progress-wrap hidden">
+          <div class="progress"><div id="connectBar" class="progress-bar"></div></div>
+        </div>
+      </section>
+
+      <!-- ===== Embedded: app ===== -->
+      <section id="appView" class="stack hidden">
+        <div class="tabs" role="tablist" aria-label="Messenger sections">
+          <button type="button" role="tab" class="tab active" data-tab="inbox" aria-selected="true">Inbox <span class="count" id="count-inbox">0</span></button>
+          <button type="button" role="tab" class="tab" data-tab="compose" aria-selected="false">New Message <span class="count" id="count-compose">0</span></button>
+        </div>
+
+        <!-- Inbox -->
+        <div id="panel-inbox" class="stack" role="tabpanel">
+          <div class="card">
+            <div class="run-grid">
+              <div class="date-row">
+                <label class="field">From
+                  <input type="date" id="inboxFrom" required>
+                </label>
+                <label class="field">To
+                  <input type="date" id="inboxTo" required>
+                </label>
+              </div>
+              <button type="button" id="checkBtn" class="btn btn-primary btn-lg">Check messages</button>
+            </div>
+            <div id="inboxProgress" class="progress-wrap hidden">
+              <div class="progress"><div id="inboxBar" class="progress-bar"></div></div>
+              <p id="inboxProgressText" class="progress-text" aria-live="polite"></p>
+            </div>
+            <p id="inboxStatus" class="hint status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="inbox-grid">
+            <div class="card convo-card">
+              <label class="sr-only" for="convoSearch">Search caregivers</label>
+              <input type="search" id="convoSearch" class="text-input" placeholder="Search any caregiver..." autocomplete="off">
+              <div class="chips chips-tight" id="inboxChips">
+                <button type="button" class="chip active" data-filter="all">All</button>
+                <button type="button" class="chip" data-filter="reply">Needs reply <span class="n" id="needsN">0</span></button>
+              </div>
+              <div id="convoList" class="convo-list"></div>
+            </div>
+
+            <div class="card thread-card">
+              <div id="threadEmpty" class="empty">Pick a conversation, or search for any caregiver to start one.</div>
+              <div id="threadView" class="thread-view hidden">
+                <div class="thread-head">
+                  <div class="thread-title">
+                    <h2 id="threadName"></h2>
+                    <p id="threadSub" class="hint"></p>
+                  </div>
+                  <div class="thread-actions">
+                    <a id="threadOpen" class="btn btn-ghost btn-sm" href="#" target="_blank" rel="noopener">Open in WellSky</a>
+                    <button type="button" id="threadRefresh" class="btn btn-ghost btn-sm">Refresh</button>
+                  </div>
+                </div>
+                <div id="threadMsgs" class="thread-msgs"></div>
+                <div class="reply-box">
+                  <label class="field">Subject
+                    <input type="text" id="replySubject" class="text-input" maxlength="100" autocomplete="off">
+                  </label>
+                  <label class="field">Message
+                    <textarea id="replyText" class="msg-text" rows="3"></textarea>
+                  </label>
+                  <div class="reply-actions">
+                    <div>
+                      <p id="replyCount" class="hint"></p>
+                      <p id="replyTeam" class="hint"></p>
+                    </div>
+                    <button type="button" id="replySend" class="btn btn-primary" disabled>Send text</button>
+                  </div>
+                  <p id="replyStatus" class="hint status-line" aria-live="polite"></p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- New Message -->
+        <div id="panel-compose" class="stack hidden" role="tabpanel">
+          <div class="card">
+            <h2>Recipients</h2>
+            <p class="group-label">Area</p>
+            <div class="chips" id="areaChips"></div>
+            <p class="group-label">Options</p>
+            <div class="chips" id="optChips"></div>
+            <div class="filter-row">
+              <label class="field">Sees client
+                <input type="text" id="clientInput" class="text-input" list="clientList" placeholder="Type a client name, then Enter" autocomplete="off">
+              </label>
+              <label class="field">Caregiver name
+                <input type="search" id="nameSearch" class="text-input" placeholder="Filter by name..." autocomplete="off">
+              </label>
+            </div>
+            <datalist id="clientList"></datalist>
+            <p id="clientHint" class="hint status-line" aria-live="polite"></p>
+            <div class="chips" id="clientChips"></div>
+            <div class="fix-toolbar">
+              <button type="button" id="selAll" class="btn btn-ghost btn-sm">Select all shown</button>
+              <button type="button" id="selNone" class="btn btn-ghost btn-sm">Clear selection</button>
+              <p id="recipSummary" class="hint"></p>
+            </div>
+            <div class="table-wrap recip-wrap" id="recipTable"></div>
+          </div>
+
+          <div class="card">
+            <h2>Message</h2>
+            <label class="field">Subject
+              <input type="text" id="massSubject" class="text-input" maxlength="100" autocomplete="off">
+            </label>
+            <label class="field">Message
+              <textarea id="massText" class="msg-text" rows="5"></textarea>
+            </label>
+            <p id="massCount" class="hint"></p>
+            <p id="teamNote" class="hint"></p>
+            <div class="apply-bar">
+              <span class="spacer"></span>
+              <button type="button" id="massSend" class="btn btn-primary btn-lg" disabled>Send to 0 caregivers</button>
+            </div>
+            <div id="massConfirm" class="confirm-bar hidden" role="alertdialog" aria-labelledby="massConfirmText">
+              <p id="massConfirmText"></p>
+              <div class="confirm-actions">
+                <button type="button" id="massNo" class="btn btn-ghost">Cancel</button>
+                <button type="button" id="massYes" class="btn btn-primary">Send</button>
+              </div>
+            </div>
+            <p id="massStatus" class="hint status-line" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

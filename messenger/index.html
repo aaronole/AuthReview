@@ -75,8 +75,12 @@
                   <input type="date" id="inboxTo" required>
                 </label>
               </div>
-              <button type="button" id="checkBtn" class="btn btn-primary btn-lg">Check messages</button>
+              <div class="run-actions">
+                <button type="button" id="checkBtn" class="btn btn-primary btn-lg">Refresh</button>
+                <button type="button" id="fullBtn" class="btn btn-ghost btn-lg" title="Re-check the whole date range">Full refresh</button>
+              </div>
             </div>
+            <label class="auto-toggle"><input type="checkbox" id="autoToggle" checked> Auto-refresh every minute</label>
             <div id="inboxProgress" class="progress-wrap hidden">
               <div class="progress"><div id="inboxBar" class="progress-bar"></div></div>
               <p id="inboxProgressText" class="progress-text" aria-live="polite"></p>
@@ -104,6 +108,7 @@
                     <p id="threadSub" class="hint"></p>
                   </div>
                   <div class="thread-actions">
+                    <button type="button" id="threadDismiss" class="btn btn-ghost btn-sm hidden">Response not needed</button>
                     <a id="threadOpen" class="btn btn-ghost btn-sm" href="#" target="_blank" rel="noopener">Open in WellSky</a>
                     <button type="button" id="threadRefresh" class="btn btn-ghost btn-sm">Refresh</button>
                   </div>

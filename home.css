@@ -1,0 +1,29 @@
+/* WSTools home page - extras on top of the shared style.css */
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.tool-grid > .hint { grid-column: 1 / -1; margin: 0; }
+.tool-card { display: flex; flex-direction: column; gap: 14px; }
+.tool-head { display: flex; align-items: center; gap: 12px; }
+.tool-icon {
+  width: 48px; height: 48px;
+  padding: 5px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgba(15, 46, 57, .1);
+  flex: none;
+}
+.tool-head h2 { margin: 0; }
+.tool-tagline { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
+.tool-points { margin: 0; padding-left: 20px; flex: 1 1 auto; }
+.tool-points li { margin: 5px 0; }
+.tool-install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tool-install .bookmarklet-row { margin: 0; }
+.tool-card .status-line { margin: 0; }
+.bookmarklet[aria-disabled="true"] { opacity: .6; cursor: progress; filter: none; }
+.plain-list { margin: 0; padding-left: 20px; }
+.plain-list li { margin: 8px 0; }

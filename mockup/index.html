@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MockUp</title>
+  <meta name="theme-color" content="#1C5063">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="apple-touch-icon" href="../favicon.png">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="mockup.css">
+</head>
+<body>
+  <div class="app mk-app" id="app">
+    <header class="topbar mk-top">
+      <div class="brand">
+        <img src="../favicon.png" alt="" class="brand-logo">
+        <div>
+          <h1>MockUp</h1>
+          <p class="brand-sub">an OpenShift tool</p>
+        </div>
+      </div>
+      <ol class="mk-steps hidden" id="steps" aria-label="Steps"></ol>
+      <div class="mk-actions hidden" id="actions">
+        <button type="button" id="backBtn" class="btn btn-on-dark" disabled>Back</button>
+        <button type="button" id="nextBtn" class="btn mk-ready" disabled>READY</button>
+      </div>
+      <button type="button" id="closeBtn" class="btn btn-on-dark hidden" aria-label="Close">Close &#x2715;</button>
+    </header>
+    <main class="content mk-main" id="main">
+      <!-- ===== Standalone page (GitHub Pages) ===== -->
+      <section id="setupView" class="card">
+        <h2>Run it from WellSky</h2>
+        <ol class="steps">
+          <li>
+            Drag this button to your bookmarks / favorites bar:
+            <div class="bookmarklet-row">
+              <a id="bookmarklet" class="bookmarklet" href="#" title="Drag me to your bookmarks bar">
+                <img src="../favicon.png" alt="">
+                <span>MockUp</span>
+              </a>
+            </div>
+          </li>
+          <li>Log in to WellSky, then click the bookmark from any WellSky page.</li>
+          <li>Pick caregivers, add open shifts to their next week, review the times, and save a one-page PDF for each caregiver.</li>
+        </ol>
+        <p class="hint">
+          Can't drag it?
+          <button type="button" id="copyBookmarklet" class="link-btn">Copy the bookmarklet code</button>,
+          bookmark any page, then replace that bookmark's address with the copied code.
+        </p>
+        <p class="hint">MockUp only reads from WellSky. Nothing is written back or saved.</p>
+        <p class="hint status-line" id="copyStatus" aria-live="polite"></p>
+      </section>
+      <!-- ===== Embedded: connecting ===== -->
+      <section id="connectView" class="card hidden">
+        <p id="connectStatus" class="hint" aria-live="polite">Connecting to WellSky...</p>
+        <div id="connectProgress" class="progress-wrap hidden">
+          <div class="progress"><div id="connectBar" class="progress-bar"></div></div>
+        </div>
+      </section>
+      <!-- ===== Embedded: the four steps are drawn here ===== -->
+      <div id="stepRoot" class="mk-root hidden"></div>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

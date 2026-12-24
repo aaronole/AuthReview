@@ -1,11 +1,11 @@
 /* MockUp: Approve mock. Updates WellSky's real schedule so it matches the mock: assigns the added shifts to the caregiver and changes the times that were edited.
- Safety: every shift is checked (read-only) first, you confirm, then shifts are saved one at a time, each is re-read to verify, and it stops at the first problem.
+ Safety: every shift is checked (read-only) first, you confirm once, then shifts are saved one at a time, each is re-read to verify, it stops at the first problem, and at the end the caregiver's whole week is compared with the mock.
  WellSky's own conflict, overtime and authorization warnings are never overridden. */
 'use strict';
 var apSt = {};
 var AP_OVERRIDES = ['override_conflicts', 'override_auths', 'override_ot', 'override_adhoc_carelog_conflict'];
 function apGet(cg) {
- return apSt[cg] || (apSt[cg] = { phase: 'idle', ops: [], log: [], pause: true, busy: false, error: '', pausedOnce: false, stopReq: false, cur: -1, summary: '' });
+ return apSt[cg] || (apSt[cg] = { phase: 'idle', ops: [], log: [], busy: false, error: '', stopReq: false, cur: -1, summary: '', summaryBad: false });
 }
 function apLog(s, line) { s.log.push(new Date().toLocaleTimeString() + '  ' + line); }
 function apMdy(iso) { var p = iso.split('-'); return p[1] + '/' + p[2] + '/' + p[0]; }
@@ -204,20 +204,38 @@ async function apVerify(op) {
  if (wrong.length) { return { bad: true, note: 'WellSky saved it, but it does not match: ' + wrong.join(', ') }; }
  return { bad: false, note: 'verified' };
 }
+function apKey(s) { return s.start + '-' + s.end + '|' + s.clientId; }
+function apShiftText(s, di, clients) {
+ var c = clients[s.clientId], n = c ? c.short : 'client';
+ return DOW[di] + ' ' + (s.start == null ? 'no time' : fmt12(s.start) + ' \u2013 ' + fmt12(s.end)) + ' ' + n;
+}
 async function apFinal(cg, ops, s) {
- var r = await wsGet(weekPath(state.weeks)), problems = 0;
+ var r = await wsGet(weekPath(state.weeks));
  var wk = r.status === 200 ? parseWeek(r.text) : null;
- if (!wk) { apLog(s, 'FINAL CHECK: could not read the schedule page (HTTP ' + r.status + ')'); return false; }
- ops.forEach(function (op) {
-  if (op.status !== 'ok') { return; }
-  var t = wk.byId['e' + op.eventId];
-  if (!t || String(t.cg) !== String(cg) || t.start !== op.to.start || t.end !== op.to.end || wk.byId['o' + op.eventId]) {
-   problems++;
-   apLog(s, 'FINAL CHECK FAILED | ' + apOpLine(op) + ' | the schedule page does not show it as expected');
-  }
+ if (!wk) { apLog(s, 'FULL SCHEDULE CHECK FAILED: could not read the schedule page (HTTP ' + r.status + ')'); return false; }
+ var want = {}, got = {}, wantInfo = {}, problems = [];
+ derive(cg).forEach(function (rows, di) {
+  rows.forEach(function (x) {
+   if (x.time) {
+    want[x.shift.eventId] = apKey({ start: x.time.start, end: x.time.end, clientId: x.shift.clientId });
+    wantInfo[x.shift.eventId] = apShiftText({ start: x.time.start, end: x.time.end, clientId: x.shift.clientId }, di, wk.clients);
+   }
+  });
  });
- if (!problems) { apLog(s, 'FINAL CHECK: the schedule page shows all ' + plural(ops.filter(function (o) { return o.status === 'ok'; }).length, 'shift') + ' as expected'); }
- return !problems;
+ (wk.existing[cg] || []).forEach(function (t) { got[t.eventId] = { key: apKey(t), text: apShiftText(t, t.di, wk.clients) }; });
+ Object.keys(want).forEach(function (id) {
+  if (!got[id]) { problems.push('MISSING from WellSky: ' + wantInfo[id]); }
+  else if (got[id].key !== want[id]) { problems.push('DIFFERENT in WellSky: mock has ' + wantInfo[id] + ', WellSky has ' + got[id].text); }
+ });
+ Object.keys(got).forEach(function (id) { if (!want[id]) { problems.push('EXTRA in WellSky (not in the mock): ' + got[id].text); } });
+ ops.forEach(function (op) { if (op.status === 'ok' && wk.byId['o' + op.eventId]) { problems.push('STILL OPEN in WellSky: ' + apOpLine(op)); } });
+ var count = Object.keys(want).length;
+ if (!problems.length) {
+  apLog(s, 'FULL SCHEDULE CHECK: ' + cgName(cg) + '\u2019s week in WellSky matches the mock exactly (' + plural(count, 'shift') + ', every time and client)');
+  return true;
+ }
+ problems.forEach(function (p) { apLog(s, 'FULL SCHEDULE CHECK FAILED | ' + p); });
+ return false;
 }
 function apOpLine(op) {
  var city = infoOf(op.clientId).city;
@@ -235,7 +253,7 @@ function apOpText(op) {
 async function apCheckAll(cg) {
  var s = apGet(cg);
  if (s.busy) { return; }
- s.busy = true; s.phase = 'checking'; s.error = ''; s.log = []; s.pausedOnce = false; s.cur = -1;
+ s.busy = true; s.phase = 'checking'; s.error = ''; s.log = []; s.cur = -1;
  s.ops = apOrder(cg, apOps(cg));
  s.ops.forEach(function (o) { if (o.blocked) { o.status = 'blocked'; o.note = o.blocked; } });
  apDraw(cg);
@@ -264,7 +282,7 @@ function apStop(s, message) {
 async function apRun(cg) {
  var s = apGet(cg);
  if (s.busy) { return; }
- s.busy = true; s.stopReq = false; s.phase = 'applying'; s.error = '';
+ s.busy = true; s.stopReq = false; s.phase = 'applying'; s.error = ''; s.summaryBad = false;
  if (!s.log.length || s.log[0].indexOf('MockUp approve') < 0) { s.log.unshift('MockUp approve log - ' + cgName(cg) + ' - week of ' + rangeLabel(state.week.dates[0]) + ' - ' + new Date().toLocaleString()); }
  apDraw(cg);
  try {
@@ -287,11 +305,11 @@ async function apRun(cg) {
    op.status = 'ok'; op.note = v.note;
    apLog(s, 'OK | ' + apOpLine(op) + ' | ' + v.note);
    if (s.stopReq && i < s.ops.length - 1) { s.phase = 'stopped'; s.error = 'Stopped as you asked. The shifts above are saved; the rest were not touched.'; s.busy = false; apDraw(cg); return; }
-   if (s.pause && !s.pausedOnce && i < s.ops.length - 1) { s.pausedOnce = true; s.phase = 'paused'; s.busy = false; apDraw(cg); return; }
   }
   var okAll = await apFinal(cg, s.ops, s);
   s.phase = 'done';
-  s.summary = okAll ? 'All ' + plural(s.ops.length, 'shift') + ' updated and checked in WellSky.' : 'Saved, but the final check found something that does not match. See the log.';
+  s.summaryBad = !okAll;
+  s.summary = okAll ? 'All ' + plural(s.ops.length, 'shift') + ' updated. ' + cgName(cg) + '\u2019s whole week in WellSky was checked and matches the mock.' : 'The shifts were saved, but the final check of the whole week found something that does not match the mock. See the log.';
  } catch (e) {
   s.phase = 'stopped';
   s.error = e.apStop ? e.message : 'Stopped: ' + e.message + ' Check the shift in WellSky before trying again.';
@@ -316,7 +334,7 @@ function apDraw(cg) {
   el('strong', { text: 'Approve mock for ' + cgName(cg) }),
   el('button', { type: 'button', class: 'mk-act-x', 'aria-label': 'Close', text: '\u00D7', onclick: function () { if (!s.busy) { s.phase = 'idle'; apDraw(cg); } } })
  ]));
- var intro = { checking: 'Checking each shift in WellSky (nothing is changed yet)\u2026', review: '', applying: 'Updating WellSky, one shift at a time. Please keep this window open.', paused: '', done: '', stopped: '' }[s.phase];
+ var intro = { checking: 'Checking each shift in WellSky (nothing is changed yet)\u2026', applying: 'Updating WellSky, one shift at a time. Please keep this window open.' }[s.phase];
  if (intro) { box.appendChild(el('p', { class: 'hint', text: intro })); }
  var list = el('ul', { class: 'mk-act-list' });
  s.ops.forEach(function (op) {
@@ -339,9 +357,6 @@ function apDraw(cg) {
   } else if (s.ops.length) {
    box.appendChild(el('p', { text: 'Ready: ' + (assigns ? plural(assigns, 'shift') + ' will be assigned to ' + cgName(cg) : '') + (assigns && retimes ? ' and ' : '') + (retimes ? plural(retimes, 'time') + ' will be changed' : '') + ' in WellSky. This changes the real schedule.' }));
    if (s.ops.some(function (o) { return o.hp; })) { box.appendChild(el('p', { class: 'hint', text: 'High Priority marks are only in MockUp; WellSky has no place for them.' })); }
-   var pause = el('input', { type: 'checkbox', id: 'apPause' + cg, checked: s.pause });
-   pause.addEventListener('change', function () { s.pause = pause.checked; });
-   box.appendChild(el('label', { class: 'mk-toggle', for: 'apPause' + cg }, [pause, ' Pause after the first shift so I can check it in WellSky']));
    row.appendChild(el('button', { type: 'button', class: 'btn btn-danger', text: 'Update WellSky now', onclick: function () {
     if (confirm('Update the real WellSky schedule for ' + cgName(cg) + '?\n\n' + s.ops.length + ' shift' + (s.ops.length === 1 ? '' : 's') + ' will be saved, one at a time. WellSky\u2019s own conflict and overtime warnings are not overridden.')) { apRun(cg); }
    } }));
@@ -349,26 +364,22 @@ function apDraw(cg) {
   row.appendChild(el('button', { type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: function () { s.phase = 'idle'; apDraw(cg); } }));
  } else if (s.phase === 'applying') {
   row.appendChild(el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Stop after this shift', onclick: function () { s.stopReq = true; this.disabled = true; this.textContent = 'Stopping\u2026'; } }));
- } else if (s.phase === 'paused') {
-  box.appendChild(el('p', { class: 'mk-act-ok', text: 'The first shift is saved and verified. Open it in WellSky and check it (caregiver, time, pay rate). Then continue with the rest.' }));
-  row.appendChild(el('button', { type: 'button', class: 'btn btn-danger', text: 'Continue with the other ' + (s.ops.filter(function (o) { return o.status !== 'ok'; }).length) + ' shift(s)', onclick: function () { apRun(cg); } }));
-  row.appendChild(el('button', { type: 'button', class: 'btn btn-ghost', text: 'Stop here', onclick: function () { s.phase = 'stopped'; s.error = 'Stopped after the first shift, as you chose. The rest were not touched.'; apDraw(cg); } }));
  } else if (s.phase === 'done') {
-  box.appendChild(el('p', { class: s.summary.indexOf('final check found') > -1 ? 'mk-act-bad' : 'mk-act-ok', text: s.summary }));
+  box.appendChild(el('p', { class: s.summaryBad ? 'mk-act-bad' : 'mk-act-ok', text: s.summary }));
   box.appendChild(el('p', { class: 'hint', text: 'To see the updated schedule here, save a key first if you need one, then use Reload from WellSky on the Select tab (that clears the mocks in MockUp).' }));
  } else if (s.phase === 'stopped') {
   box.appendChild(el('p', { class: 'mk-act-bad', text: s.error }));
   row.appendChild(el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Check again', onclick: function () { apCheckAll(cg); } }));
  }
- if (s.phase === 'done' || s.phase === 'stopped' || s.phase === 'paused') {
+ if (s.phase === 'done' || s.phase === 'stopped') {
   row.appendChild(mkCopyBtn(function () { return s.log.join('\n'); }));
   row.appendChild(el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Close', onclick: function () { s.phase = 'idle'; apDraw(cg); } }));
  }
  if (row.childNodes.length) { box.appendChild(row); }
- if (s.log.length && (s.phase === 'done' || s.phase === 'stopped' || s.phase === 'paused')) { box.appendChild(mkLogBox(s.log)); }
+ if (s.log.length && (s.phase === 'done' || s.phase === 'stopped')) { box.appendChild(mkLogBox(s.log)); }
 }
 MK_ACTIONS.push({
- id: 'approve', label: 'Approve mock\u2026', open: apOpen, draw: apDraw,
+ id: 'approve', label: 'Approve mock', open: apOpen, draw: apDraw,
  why: function (cg) { return apOps(cg).length ? '' : 'Nothing to update: this mock has no added shifts or changed times.'; }
 });
 (function () {

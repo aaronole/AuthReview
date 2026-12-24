@@ -21,9 +21,11 @@
 .tool-tagline { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
 .tool-points { margin: 0; padding-left: 20px; flex: 1 1 auto; }
 .tool-points li { margin: 5px 0; }
-.tool-install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.tool-install .bookmarklet-row { margin: 0; }
-.tool-card .status-line { margin: 0; }
+/* The bookmark button always sits centered on its own line, with Copy code / Open page centered below it. */
+.tool-install { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.tool-install .bookmarklet-row { margin: 0; display: flex; justify-content: center; }
+.tool-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.tool-card .status-line { margin: 0; text-align: center; }
 .bookmarklet[aria-disabled="true"] { opacity: .6; cursor: progress; filter: none; }
 .plain-list { margin: 0; padding-left: 20px; }
 .plain-list li { margin: 8px 0; }

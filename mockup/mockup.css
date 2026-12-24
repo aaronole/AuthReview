@@ -1,4 +1,4 @@
-/* MockUp - styles for this tool only. The shared theme (colors, header, buttons, cards) lives in ../style.css. */
+/* MockUp - styles for this tool only. The shared theme (colors, header, buttons, chips, cards) lives in ../style.css. */
 :root {
   --mk-sched-bg: #E3E6E8;
   --mk-sched-fg: #26323A;
@@ -36,9 +36,9 @@ body.embedded .mk-main.mk-fit { overflow: hidden; }
 .mk-main.mk-fit .mk-root { flex: 1 1 auto; gap: 12px; }
 .mk-top { flex-wrap: wrap; }
 .mk-actions { display: flex; gap: 8px; align-items: center; }
-.btn.mk-ready { background: #fff; color: var(--brand-700); border-color: #fff; }
-.btn.mk-ready:hover:not(:disabled) { background: var(--brand-100); }
-.btn.mk-ready:disabled, .mk-actions .btn-on-dark:disabled { opacity: .45; }
+.btn.mk-next { background: #fff; color: var(--brand-700); border-color: #fff; }
+.btn.mk-next:hover:not(:disabled) { background: var(--brand-100); }
+.btn.mk-next:disabled, .mk-actions .btn-on-dark:disabled { opacity: .45; }
 
 /* ---------- Step indicator ---------- */
 .mk-steps { display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; justify-content: center; }
@@ -112,16 +112,8 @@ body.embedded .mk-main.mk-fit { overflow: hidden; }
 .mk-foot-right { margin-left: auto; }
 .mk-head-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
-/* area toggle */
-.mk-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
-.mk-seg-btn {
-  appearance: none; border: 0; background: var(--surface); color: var(--text);
-  font: inherit; font-size: 13.5px; font-weight: 600; padding: 7px 14px; cursor: pointer;
-}
-.mk-seg-btn + .mk-seg-btn { border-left: 1px solid var(--border); }
-.mk-seg-btn:hover { background: var(--accent-soft); }
-.mk-seg-btn.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--brand-500); }
-.mk-seg-btn:focus-visible { outline: 3px solid var(--brand-300); outline-offset: -3px; }
+/* area filter: the shared chip style (../style.css), one on at a time */
+.mk-area-chips { margin: 0; }
 
 /* missing-area warning */
 .mk-warn { position: relative; font-size: 13.5px; }
@@ -143,12 +135,27 @@ body.embedded .mk-main.mk-fit { overflow: hidden; }
 }
 .mk-dayhead strong { letter-spacing: .04em; }
 .mk-daylist {
+  position: relative;
   display: flex; flex-direction: column; gap: 6px; padding: 6px;
   border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; background: var(--surface); min-height: 54px;
 }
 .mk-drop { min-height: 90px; }
-.mk-drop.over { background: var(--accent-soft); border-color: var(--brand-400); outline: 2px dashed var(--brand-400); outline-offset: -2px; }
+.mk-drop.over { background: var(--accent-soft); border-color: var(--brand-400); }
+.mk-drop .mk-tile { transition: transform .12s ease; }
 .mk-none { color: var(--muted); text-align: center; padding: 8px 0; }
+
+/* drag preview: a line and a ghost of the shift, in the gap where it will land */
+.mk-ghost {
+  position: absolute; left: 6px; right: 6px; z-index: 2; pointer-events: none;
+  border: 2px dashed var(--brand-500); background: var(--surface); border-radius: 8px;
+  padding: 4px 8px; font-size: 13px; line-height: 1.3; color: var(--text);
+  box-shadow: 0 2px 10px rgba(28, 80, 99, .2);
+}
+.mk-ghost::before {
+  content: ''; position: absolute; left: -4px; right: -4px; top: -6px; height: 4px;
+  border-radius: 999px; background: var(--brand-500);
+}
+.mk-ghost .mk-visit { background: rgba(28, 80, 99, .14); }
 
 /* ---------- Tiles ---------- */
 .mk-tile { position: relative; border-radius: 8px; padding: 6px 8px; font-size: 13px; line-height: 1.3; }

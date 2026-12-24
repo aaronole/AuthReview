@@ -54,7 +54,7 @@ function mkAttach(card, cg) {
  MK_ACTIONS.forEach(function (a) { a.draw(cg); });
 }
 function sdGet(cg) {
- return sdSt[cg] || (sdSt[cg] = { phase: 'idle', log: [], subject: '', message: '', busy: false, upload: null, error: '', where: '', uncertain: false });
+ return sdSt[cg] || (sdSt[cg] = { phase: 'idle', log: [], subject: '', message: '', defSubject: '', defMessage: '', busy: false, upload: null, error: '', where: '', uncertain: false });
 }
 function sdLog(s, line) { s.log.push(new Date().toLocaleTimeString() + '  ' + line); }
 function sdSafeName(str) {
@@ -73,12 +73,17 @@ function sdLen(subject, message) {
  var s = String(subject).trim(), m = String(message).trim();
  return (s ? s.length + 2 : 0) + m.length;
 }
+function sdRange() { return rangeLabel(state.week.dates[0]).replace(' \u2013 ', ' - '); }
+function sdWeekWords() {
+ return state.weeks === 0 ? 'this week' : (state.weeks === 1 ? 'next week' : 'the week of ' + sdRange());
+}
 function sdDefaults(cg, s) {
- var range = rangeLabel(state.week.dates[0]).replace(' \u2013 ', ' - ');
- if (!s.subject) { s.subject = 'Your schedule for ' + range; }
- if (!s.message) {
-  s.message = 'Hi ' + sdFirst(cg) + ', your schedule for ' + range + ' is attached. Please let us know if you have any questions or if anything does not work for you.';
- }
+ var subject = 'Mock Schedule ' + sdRange();
+ var message = 'Hey ' + sdFirst(cg) + '! Here\'s a potential schedule for ' + sdWeekWords() + ', can you take a look and let us know if you\'d be able to help these patients?';
+ if (!s.subject || s.subject === s.defSubject) { s.subject = subject; }
+ if (!s.message || s.message === s.defMessage) { s.message = message; }
+ s.defSubject = subject;
+ s.defMessage = message;
 }
 async function sdProfile(cg) {
  if (!sdProfiles) {
@@ -260,7 +265,7 @@ function sdDraw(cg) {
  box.appendChild(el('p', { class: 'hint', text: 'Cancel leaves the PDF in their Files in WellSky; delete it there if you do not want it.' }));
  upd();
 }
-MK_ACTIONS.push({ id: 'send', label: 'Send to caregiver\u2026', open: sdOpen, draw: sdDraw, why: function () { return ''; } });
+MK_ACTIONS.push({ id: 'send', label: 'Send to caregiver', open: sdOpen, draw: sdDraw, why: function () { return ''; } });
 (function () {
  var bad = [];
  if (sdSafeName('Jos\u00E9 O\'Brien') !== 'Jose OBrien') { bad.push('send.js name check'); }

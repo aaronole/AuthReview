@@ -159,9 +159,10 @@ Home page cards show the bookmark button centered on its own line, with Copy cod
   parts send one at a time 1.5 s apart (PART_GAP_MS) with the same subject, and sending stops at the first part WellSky does not
   confirm. MIN_ROOM (30) is the smallest message room per text, in case a long subject leaves too little. (An older version used 160 / 145.)
 - "Arya Caregiver" (compliance bot) is left out of the New Message list via HIDDEN_FROM_COMPOSE; she still appears in Inbox search.
-- BL Aides: the "Include BL Aides" chip sits next to "Include RNs". BL aides are left out of mass messages unless it is on
-  (a caregiver tagged both RN and BL needs both chips). They get a "BL Aide" pill in the recipient table's Notes column, and the
-  All/area counts follow the filter. They still appear in Inbox search, can be messaged one-on-one, and their texts still show up.
+- RNs and BL Aides are both left out of mass messages by default. The "Include RNs" and "Include BL Aides" chips sit side by side
+  (both off to start); turn a chip on to add that group back. A caregiver tagged both RN and BL needs both chips. BL aides get a
+  "BL Aide" pill in the recipient table's Notes column, and the All/area counts follow both filters. Both groups still appear in
+  Inbox search, can be messaged one-on-one, and their texts still show up.
 - Reactions: texts like `Liked "..."`, `Loved`, `Disliked`, `Laughed at`, `Emphasized`, `Questioned`, `Reacted 😂 to "..."`,
   `😂 to "..."` and `Removed a like from "..."` are matched to our earlier outgoing text by comparing the quoted text, and shown as an
   emoji at the bottom-left corner of that text instead of as a message. If the same text was sent more than once, the newest one before the

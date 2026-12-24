@@ -151,8 +151,10 @@
       el('ul', { class: 'tool-points' }, tool.points.map(function (p) { return el('li', { text: p }); })),
       el('div', { class: 'tool-install' }, [
         el('div', { class: 'bookmarklet-row' }, [pill]),
-        copyBtn,
-        el('a', { class: 'btn btn-ghost btn-sm', href: tool.path, text: 'Open page' })
+        el('div', { class: 'tool-actions' }, [
+          copyBtn,
+          el('a', { class: 'btn btn-ghost btn-sm', href: tool.path, text: 'Open page' })
+        ])
       ]),
       status
     ]);

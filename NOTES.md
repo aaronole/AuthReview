@@ -151,6 +151,14 @@ Bookmarklet code only changes when the bookmarklet function changes; app.js upda
   (/search/profiles, q=zzzz) every 4 minutes so WellSky doesn't time out a background tab. Whether WellSky counts it as activity is unconfirmed;
   Safari may ignore the icon change, and browsers can freeze background tabs.
 
+## MockUp (verified in console tests, Dec 2026)
+ - Reads only. Next week = GET /dashboard/live/weekly/?weeks=1&reloading=true (no weeks= shows the current week). One table: tr.sched_row[data-client-id] per client, 7 td.day-data per row (data-start="MM/DD/YYYY 12:00" gives the date), shifts are div._event with a status class (SCHEDULED, OPEN_SHIFT, CANCELLED_BY_*, ...), data-event-id, data-start/data-end ("YYYY-MM-DD HH:MM:SS-0700").
+ - Assigned shifts carry a /caregivers/ID/ link (the URL id, same as the caregiver list). Open shifts read "Open Shift". Cancelled tiles can also read "Open Shift", so use the status class, not the text.
+ - The tags filter on the weekly page filters caregivers/staff, NOT clients, so client areas come from each client page (/clients/ID/): a "Tags:" paragraph and a "City, ST ZIP" line in .left-column. The bookmarklet extracts only tags + city and sends those to the tool.
+ - Client area tags map to: Utah County -> Utah County, Salt Lake County -> Salt Lake County, Weber/Davis Counties and Cache/Box Elder Counties -> Weber/Davis/Logan. Clients with none (or a page that fails) show in the "missing an area tag" warning and their open shifts are hidden.
+ - Gap rule when fitting: 15 min if the added shift's client area is only Utah County, otherwise 30. Hours count at least 1 per shift; the hours pill turns red at 38.
+ - PDFs are built in the browser with a small built-in writer (no libraries): one landscape Letter page per caregiver.
+
 ## Open questions
 - Does a plain-text mobile number really mean WellSky can't text it?
 - Exact subjects of missed clock-in / clock-out alerts.

@@ -9,6 +9,8 @@
   <link rel="apple-touch-icon" href="../favicon.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="mockup.css">
+  <link rel="stylesheet" href="mockup-update.css">
+  <link rel="stylesheet" href="mockup-actions.css">
 </head>
 <body>
   <div class="app mk-app" id="app">
@@ -28,7 +30,6 @@
       <button type="button" id="closeBtn" class="btn btn-on-dark hidden" aria-label="Close">Close &#x2715;</button>
     </header>
     <main class="content mk-main" id="main">
-      <!-- ===== Standalone page (GitHub Pages) ===== -->
       <section id="setupView" class="card">
         <h2>Run it from WellSky</h2>
         <ol class="steps">
@@ -49,20 +50,38 @@
           <button type="button" id="copyBookmarklet" class="link-btn">Copy the bookmarklet code</button>,
           bookmark any page, then replace that bookmark's address with the copied code.
         </p>
-        <p class="hint">MockUp only reads from WellSky. Nothing is written back or saved.</p>
+        <p class="hint">From the Ready tab you can also text a caregiver their schedule, or update WellSky to match a mock. Nothing is changed in WellSky until you confirm.</p>
         <p class="hint status-line" id="copyStatus" aria-live="polite"></p>
       </section>
-      <!-- ===== Embedded: connecting ===== -->
       <section id="connectView" class="card hidden">
         <p id="connectStatus" class="hint" aria-live="polite">Connecting to WellSky...</p>
         <div id="connectProgress" class="progress-wrap hidden">
           <div class="progress"><div id="connectBar" class="progress-bar"></div></div>
         </div>
       </section>
-      <!-- ===== Embedded: the four steps are drawn here ===== -->
       <div id="stepRoot" class="mk-root hidden"></div>
     </main>
   </div>
+  <script src="core.js"></script>
+  <script src="bookmarklet.js"></script>
+  <script src="files.js"></script>
   <script src="app.js"></script>
+  <script src="ready.js"></script>
+  <script src="main.js"></script>
+  <script src="send.js"></script>
+  <script src="approve.js"></script>
+  <script>
+    setTimeout(function () {
+      var want = ['core.js', 'bookmarklet.js', 'files.js', 'app.js', 'ready.js', 'main.js', 'send.js', 'approve.js'];
+      var have = window.MK_LOADED || [];
+      var missing = want.filter(function (f) { return have.indexOf(f) < 0; });
+      if (window.MK_READY && !missing.length) { return; }
+      var m = document.getElementById('main');
+      var p = document.createElement('p');
+      p.className = 'notice';
+      p.textContent = 'MockUp did not start completely: ' + (missing.length ? missing.join(', ') + ' did not load (missing or cut off while copying). ' : '') + 'Loaded: ' + (have.join(', ') || 'none') + '.';
+      m.insertBefore(p, m.firstChild);
+    }, 2500);
+  </script>
 </body>
 </html>

@@ -5,7 +5,6 @@
   var DEFAULT_WELLSKY = 'https://stonebridgesouth.clearcareonline.com';
   var APP_URL = location.origin + location.pathname;
   var EMBEDDED = new URLSearchParams(location.search).get('embed') === '1';
-  var BOOKMARK_VERSION = 1;       /* bookmarklet version this app expects */
   var POOL_SIZE = 6;
   var HOURS_LIMIT = 38;           /* the hours pill turns red at this many hours or more */
   var MIN_HOURS = 1;              /* every shift counts as at least this many paid hours */
@@ -57,6 +56,8 @@
   };
   var ui = {};
   var dragging = null;
+  var dropState = null;   /* while dragging over a day: { list, idx, ghost } */
+  var refreshPending = false;   /* a background load finished during a drag; redraw once the drag ends */
 
   /* =====================================================================
      Bookmarklet - this function runs on the WellSky page, NOT in this app.
@@ -231,7 +232,6 @@
 
   /* ----- dates and times ----- */
   function isoParts(iso) { var p = String(iso).split('-'); return { y: +p[0], m: +p[1], d: +p[2] }; }
-  function dateOf(iso) { var p = isoParts(iso); return new Date(p.y, p.m - 1, p.d); }
   function dayDiff(a, b) {
     var x = isoParts(a), y = isoParts(b);
     return Math.round((Date.UTC(y.y, y.m - 1, y.d) - Date.UTC(x.y, x.m - 1, x.d)) / 86400000);
@@ -719,7 +719,7 @@
       next.textContent = 'START OVER';
       next.disabled = false;
     } else {
-      next.textContent = 'READY';
+      next.textContent = 'Next';
       next.disabled = state.step === 'select' ? !(state.picked.length && state.dataReady) : false;
     }
   }
@@ -733,6 +733,7 @@
   }
   function go(step) {
     saveScroll();
+    clearDrop();
     state.step = step;
     state.editing = null;
     var root = $('stepRoot');
@@ -770,6 +771,7 @@
   }
   /* Re-draws the current step in place (used when background loading finishes). */
   function refreshView() {
+    if (dragging) { refreshPending = true; return; }     /* never rebuild the page in the middle of a drag */
     if (state.step === 'build') { renderOpen(); renderCg(); }
     else if (state.step === 'review') { if (!state.editing) { renderReview(); } }
     else if (state.step === 'send') { renderSend(); }
@@ -960,15 +962,16 @@
         ])
       ]));
     }
-    var seg = el('div', { class: 'mk-seg', role: 'group', 'aria-label': 'Area' });
+    /* Area: the same chip style as the other tools, but only one can be on at a time. */
+    var areas = el('div', { class: 'chips mk-area-chips', role: 'group', 'aria-label': 'Area' });
     REGIONS.forEach(function (r) {
-      seg.appendChild(el('button', {
-        type: 'button', class: 'mk-seg-btn' + (state.area === r ? ' on' : ''),
+      areas.appendChild(el('button', {
+        type: 'button', class: 'chip' + (state.area === r ? ' active' : ''),
         'aria-pressed': state.area === r ? 'true' : 'false', text: r,
         onclick: function () { state.area = r; renderOpen(); }
       }));
     });
-    right.appendChild(seg);
+    right.appendChild(areas);
     ui.openHead.appendChild(right);
     /* body */
     var vis = visibleOpens();
@@ -1014,7 +1017,7 @@
       try { e.dataTransfer.setData('text/plain', o.id); } catch (x) { /* ignore */ }
       tile.classList.add('dragging');
     });
-    tile.addEventListener('dragend', function () { dragging = null; tile.classList.remove('dragging'); clearOver(); });
+    tile.addEventListener('dragend', function () { dragging = null; tile.classList.remove('dragging'); clearDrop(); });
     return tile;
   }
   function renderOpenFoot() {
@@ -1071,6 +1074,7 @@
     if (!ui.cgBody || !state.activeCg) { return; }
     var cg = state.activeCg;
     var sT = ui.cgBody.scrollTop, sL = ui.cgBody.scrollLeft;
+    clearDrop();
     clear(ui.cgHead);
     ui.cgHead.appendChild(cgSwitcher(hoursBadge(cg)));
     ui.cgHead.appendChild(pillsRow(function (id) {
@@ -1083,6 +1087,56 @@
     ui.cgBody.appendChild(grid);
     ui.cgBody.scrollTop = sT; ui.cgBody.scrollLeft = sL;
   }
+
+  /* ----- drag preview: a line + a ghost of the shift opens a gap where it will land ----- */
+  function dropTiles(list) {
+    return Array.prototype.filter.call(list.children, function (c) { return c.classList.contains('mk-tile'); });
+  }
+  /* Which position (0 = top) the pointer is over. Uses layout positions, so the gap animation never changes the answer. */
+  function dropIndex(list, clientY) {
+    var y = clientY - (list.getBoundingClientRect().top + list.clientTop);
+    var idx = 0;
+    dropTiles(list).forEach(function (t) { if (y > t.offsetTop + t.offsetHeight / 2) { idx++; } });
+    return idx;
+  }
+  function makeGhost(d) {
+    var s = shiftOf(d.id);
+    var info = infoOf(s.clientId);
+    return el('div', { class: 'mk-ghost', 'aria-hidden': 'true' }, [
+      el('div', { class: 'mk-client', text: clientShort(s.clientId) }),
+      info.city ? el('div', { class: 'mk-city', text: info.city }) : null,
+      visitBadge(s, false)
+    ]);
+  }
+  function showDrop(list, idx, d) {
+    if (dropState && dropState.list !== list) { clearDrop(); }
+    if (dropState && dropState.idx === idx) { return; }
+    var tiles = dropTiles(list);
+    var ghost = dropState ? dropState.ghost : makeGhost(d);
+    if (!dropState) {
+      list.appendChild(ghost);
+      list.classList.add('over');
+    }
+    var gap = 6;
+    var h = ghost.offsetHeight;
+    var top = 6;
+    if (idx < tiles.length) { top = tiles[idx].offsetTop; }
+    else if (tiles.length) { top = tiles[tiles.length - 1].offsetTop + tiles[tiles.length - 1].offsetHeight + gap; }
+    ghost.style.top = top + 'px';
+    tiles.forEach(function (t, i) { t.style.transform = i >= idx ? 'translateY(' + (h + gap) + 'px)' : ''; });
+    list.style.paddingBottom = (6 + h + gap) + 'px';
+    dropState = { list: list, idx: idx, ghost: ghost };
+  }
+  function clearDrop() {
+    if (!dropState) { return; }
+    var list = dropState.list;
+    Array.prototype.forEach.call(list.querySelectorAll('.mk-tile'), function (t) { t.style.transform = ''; });
+    if (dropState.ghost.parentNode) { dropState.ghost.parentNode.removeChild(dropState.ghost); }
+    list.style.paddingBottom = '';
+    list.classList.remove('over');
+    dropState = null;
+  }
+
   function cgDay(cg, di) {
     var list = el('div', { class: 'mk-daylist mk-drop', 'data-di': String(di) });
     state.plan[cg][di].forEach(function (id) {
@@ -1111,36 +1165,28 @@
           try { e.dataTransfer.setData('text/plain', id); } catch (x) { /* ignore */ }
           tile.classList.add('dragging');
         });
-        tile.addEventListener('dragend', function () { dragging = null; tile.classList.remove('dragging'); clearOver(); });
+        tile.addEventListener('dragend', function () { dragging = null; tile.classList.remove('dragging'); clearDrop(); });
         list.appendChild(tile);
       }
     });
+    list.addEventListener('dragenter', function (e) { if (dragging) { e.preventDefault(); } });
     list.addEventListener('dragover', function (e) {
       if (!dragging) { return; }
       e.preventDefault();
       e.dataTransfer.dropEffect = dragging.kind === 'move' ? 'move' : 'copy';
-      list.classList.add('over');
+      showDrop(list, dropIndex(list, e.clientY), dragging);
     });
-    list.addEventListener('dragleave', function (e) { if (!list.contains(e.relatedTarget)) { list.classList.remove('over'); } });
     list.addEventListener('drop', function (e) {
       e.preventDefault();
-      list.classList.remove('over');
       if (!dragging) { return; }
-      var tiles = Array.prototype.filter.call(list.children, function (c) { return c.classList.contains('mk-tile'); });
-      var idx = 0;
-      tiles.forEach(function (t) {
-        var r = t.getBoundingClientRect();
-        if (e.clientY > r.top + r.height / 2) { idx++; }
-      });
+      var idx = dropIndex(list, e.clientY);
       var d = dragging;
       dragging = null;
+      clearDrop();
       if (d.kind === 'move') { moveShift(cg, d.id, di, idx); renderCg(); }
       else if (addShift(cg, d.id, di, idx)) { renderOpen(); renderCg(); }
     });
     return el('div', { class: 'mk-daycol' }, [dayHead(di), list]);
-  }
-  function clearOver() {
-    Array.prototype.forEach.call(document.querySelectorAll('.mk-drop.over'), function (n) { n.classList.remove('over'); });
   }
 
   /* =====================================================================
@@ -1646,5 +1692,17 @@
       }
     }, 6000);
   }
+  /* The drag preview goes away as soon as the pointer is over anything that is not the day it is showing in
+     (and when the drag ends). This does not depend on dragleave coordinates, which browsers report differently. */
+  document.addEventListener('dragover', function (e) {
+    if (dropState && !dropState.list.contains(e.target)) { clearDrop(); }
+  });
+  function afterDrag() {
+    clearDrop();
+    if (refreshPending && !dragging) { refreshPending = false; refreshView(); }
+  }
+  document.addEventListener('pointerdown', function () { if (dragging) { dragging = null; afterDrag(); } });   /* safety: a drag can't still be going */
+  document.addEventListener('dragend', function () { setTimeout(afterDrag, 0); });
+  document.addEventListener('drop', function () { setTimeout(afterDrag, 0); });
   if (EMBEDDED) { wireEmbedded(); } else { wireStandalone(); }
 })();

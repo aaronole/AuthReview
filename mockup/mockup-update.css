@@ -1,0 +1,38 @@
+/* MockUp style additions. Loaded after mockup.css. */
+:root { --mk-gone-bg: #FDECEA; --mk-gone-border: #D9534F; --mk-gone-text: #8A1C14; }
+@media (prefers-color-scheme: dark) { :root { --mk-gone-bg: #3B1C1C; --mk-gone-border: #B23B36; --mk-gone-text: #FFB4AB; } }
+.mk-select-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.mk-week { display: flex; flex-direction: column; gap: 6px; }
+.mk-week .mk-label { margin: 0; }
+.mk-week-select { font: inherit; font-size: 15px; font-weight: 600; min-width: 260px; max-width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text); cursor: pointer; }
+.mk-week-select:focus-visible { outline: 3px solid var(--brand-300); outline-offset: 1px; }
+.mk-week-select:disabled { opacity: .6; cursor: progress; }
+.mk-select-keys { display: flex; gap: 8px; align-items: center; }
+.mk-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.mk-label-gap { margin-top: 18px; }
+.mk-keybox { margin: 14px 0 0; }
+.mk-keybox p { margin: 0 0 4px; font-weight: 600; }
+.mk-keybox .mk-keyline { color: var(--ok); }
+.mk-keybad { color: var(--mk-gone-text); }
+.mk-keyitem { font-weight: 500 !important; padding-left: 14px; }
+.mk-keywarn { font-weight: 500 !important; }
+.mk-switch { flex-wrap: wrap; }
+.mk-send-top { flex-wrap: wrap; }
+
+body.mk-dragging, body.mk-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.mk-otile, .mk-added { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.mk-dragsrc-hide { visibility: hidden; }
+.mk-dragsrc-gone { display: none !important; }
+.mk-tile.mk-float { position: fixed; left: 0; top: 0; margin: 0; z-index: 2147483000; pointer-events: none; box-shadow: 0 10px 26px rgba(11, 33, 42, .35); opacity: .97; transition: none !important; }
+.mk-ghost { z-index: 1; box-sizing: border-box; border: 2px dotted var(--brand-500); background: transparent; box-shadow: none; opacity: .75; overflow: hidden; }
+.mk-ghost::before { content: none; }
+.mk-ghost .mk-client, .mk-ghost .mk-city, .mk-ghost .mk-visit { opacity: .55; }
+
+.mk-gone { background: var(--mk-gone-bg); border: 1px solid var(--mk-gone-border); color: var(--mk-gone-text); }
+.mk-gone-title { font-weight: 800; font-size: 12px; letter-spacing: .03em; text-transform: uppercase; }
+.mk-gone-why { font-size: 12px; margin-top: 2px; font-style: italic; }
+.mk-gone-btn { margin-top: 6px; background: var(--mk-gone-border); border-color: var(--mk-gone-border); color: #fff; }
+.mk-gone-btn:hover { filter: brightness(.92); }
+.mk-gonenote { font-size: 13px; }
+
+@media (max-width: 900px) { .mk-week-select { min-width: 0; width: 100%; } }

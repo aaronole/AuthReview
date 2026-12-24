@@ -3,7 +3,6 @@
    #bookmarklet install button), then add one entry to TOOLS below. */
 (function () {
   'use strict';
-
   var TOOLS = [
     {
       id: 'auth',
@@ -26,11 +25,20 @@
         'Text one caregiver, or a group filtered by area, RN, or client.',
         'Every message lists the scheduling team in Reply To.'
       ]
+    },
+    {
+      id: 'mockup',
+      name: 'MockUp',
+      tagline: 'An OpenShift tool',
+      path: 'mockup/',
+      points: [
+        'Builds a mock next week for the caregivers you pick by adding open shifts to their schedules.',
+        'Fits the times around existing shifts, and every time can be adjusted.',
+        'Saves a one-page PDF per caregiver. Nothing is written back to WellSky.'
+      ]
     }
   ];
-
   var $ = function (id) { return document.getElementById(id); };
-
   function el(tag, props, kids) {
     var n = document.createElement(tag);
     if (props) {
@@ -49,7 +57,6 @@
     });
     return n;
   }
-
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); return true; } catch (e) {
       var ta = document.createElement('textarea');
@@ -63,7 +70,6 @@
       return ok;
     }
   }
-
   /* Each tool's own page builds its bookmarklet and puts it on its #bookmarklet button.
      Reading it from there keeps a single copy of every bookmarklet. */
   function loadBookmarklet(tool) {
@@ -96,7 +102,6 @@
       document.body.appendChild(frame);
     });
   }
-
   function buildCard(tool) {
     var pill = el('a', {
       class: 'bookmarklet', href: '#', title: 'Drag me to your bookmarks bar',
@@ -108,9 +113,7 @@
     var copyBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true, text: 'Copy code' });
     var status = el('p', { class: 'hint status-line', 'aria-live': 'polite', text: 'Preparing...' });
     var code = '';
-
     function setStatus(text) { status.textContent = text; }
-
     pill.addEventListener('click', function (e) {
       e.preventDefault();
       if (pill.getAttribute('aria-disabled') === 'true') { setStatus('Still preparing this bookmark. Try again in a moment.'); return; }
@@ -121,7 +124,6 @@
       var ok = await copyText(code);
       setStatus(ok ? 'Bookmarklet code copied.' : 'Could not copy automatically. Right-click the button and copy the link instead.');
     });
-
     function prepare() {
       pill.setAttribute('aria-disabled', 'true');
       copyBtn.disabled = true;
@@ -138,7 +140,6 @@
         status.appendChild(el('button', { type: 'button', class: 'link-btn', text: 'Try again', onclick: prepare }));
       });
     }
-
     var card = el('article', { class: 'card tool-card', 'data-tool': tool.id }, [
       el('div', { class: 'tool-head' }, [
         el('img', { class: 'tool-icon', src: 'favicon.png', alt: '' }),
@@ -158,7 +159,6 @@
     prepare();
     return card;
   }
-
   var grid = $('tools');
   grid.textContent = '';
   TOOLS.forEach(function (tool) { grid.appendChild(buildCard(tool)); });

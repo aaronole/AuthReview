@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WS TimeMachine</title>
+<link rel="icon" href="../favicon.png">
+<link rel="apple-touch-icon" href="../favicon.png">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="tm.css">
+</head>
+<body class="tm-body">
+<header class="tm-head">
+  <span class="tm-logo"><img src="../favicon.png" alt=""></span>
+  <span class="tm-head-title">WS TimeMachine</span>
+</header>
+<main class="tm-main">
+  <div id="tm-problem" class="tm-problem" hidden></div>
+
+  <section id="tm-install" class="tm-card" hidden>
+    <h2>Install</h2>
+    <p>Drag this button to your bookmarks bar. Then open WellSky, log in, and click the bookmark.</p>
+    <p class="tm-center"><a id="bookmarklet" class="bookmarklet" href="#">WS TimeMachine</a></p>
+    <p class="tm-small">TimeMachine reads your schedule, clients and caregivers from WellSky and saves them to one Excel file
+      (<strong>WS TimeMachine.xlsx</strong>) as a backup. It only reads; it never changes anything in WellSky.
+      The file contains client and caregiver information, so keep it on this computer.</p>
+  </section>
+
+  <section id="tm-app" class="tm-card" hidden>
+    <div class="tm-row">
+      <span id="tm-state" class="tm-state">Connecting to WellSky&hellip;</span>
+      <button id="tm-cancel-link" class="tm-link" type="button" hidden>Cancel</button>
+    </div>
+    <div class="tm-bar"><div id="tm-fill" class="tm-fill"></div></div>
+    <div id="tm-line" class="tm-line"></div>
+    <div id="tm-actions" class="tm-actions"></div>
+  </section>
+</main>
+
+<script src="core.js"></script>
+<script src="bookmarklet.js"></script>
+<script src="parse.js"></script>
+<script src="xlsx.js"></script>
+<script src="run.js"></script>
+<script src="app.js"></script>
+<script src="main.js"></script>
+<script>
+/* if any file above failed to load, say which one (main.js does a deeper check when it can run) */
+(function () {
+  var need = ['core.js', 'bookmarklet.js', 'parse.js', 'xlsx.js', 'run.js', 'app.js', 'main.js'];
+  var have = (typeof TM_LOADED !== 'undefined') ? TM_LOADED : [];
+  var miss = need.filter(function (f) { return have.indexOf(f) < 0; });
+  if (miss.length) {
+    var p = document.getElementById('tm-problem');
+    p.hidden = false;
+    p.textContent = 'TimeMachine found a problem with its own files. Missing or broken: ' + miss.join(', ') + '. Re-paste those files on GitHub, wait a minute, and reload.';
+    document.getElementById('tm-install').hidden = false;
+  }
+})();
+</script>
+</body>
+</html>

@@ -115,7 +115,7 @@ TM.begin = function () {
 };
 
 TM.run = function (ids) {
-  TM.saved = []; TM.unsaved = []; TM.stopFlag = false; TM.startedAt = Date.now(); TM.lastLine = 'starting';
+  TM.saved = []; TM.unsaved = []; TM.files = []; TM.stopFlag = false; TM.startedAt = Date.now(); TM.lastLine = 'starting';
   TM.ui.show('run'); TM.ui.state(TM.isMini ? 'Quick test: starting\u2026' : 'Starting\u2026'); TM.ui.progress(0); TM.ui.line(''); TM.ui.saved(''); TM.ui.buttons('tm-actions', []);
   TM.ui.cancelLink(function () { TM.stopFlag = true; TM.ui.line('Stopping\u2026'); });
   TM.link.send({ tm: 1, type: 'tm-log', text: 'run started: ' + ids.join(', ') + (TM.isMini ? ' (quick test)' : '') + (TM.folder.on ? ', saving into a folder' : ', saving by download') });
@@ -139,6 +139,14 @@ TM.finish = function (res) {
   }
   TM.ui.saved(TM.saved.length ? TM.saved.map(function (s) { return s.name; }).join('  \u00b7  ') : '');
   TM.unsaved.forEach(function (u) { defs.push({ label: 'Save ' + u.label, onClick: function () { TM.download(u.text, u.name); } }); });
+  /* in a browser that downloads (Safari), every file stays available here in case the browser dropped one */
+  if (!TM.folder.on && TM.files.length) {
+    defs.push({ label: 'Missing a file?', onClick: function () {
+      var again = TM.files.map(function (f) { return { label: 'Save ' + f.label, onClick: function () { TM.download(f.text, f.name); } }; });
+      again.push({ label: 'Close', kind: 'primary', onClick: TM.link.close });
+      TM.ui.buttons('tm-actions', again);
+    } });
+  }
   defs.push({ label: 'Close', kind: 'primary', onClick: TM.link.close });
   TM.ui.buttons('tm-actions', defs);
 };

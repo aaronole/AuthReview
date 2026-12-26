@@ -2,7 +2,10 @@
 TM.folder = { on: false, name: '' };
 TM.saved = [];
 TM.unsaved = [];
+TM.files = [];
 TM.isMini = false;
+TM.lastDownloadAt = 0;
+TM.downloadQueue = Promise.resolve();
 
 TM.ui = {
   el: function (id) { return document.getElementById(id); },
@@ -43,11 +46,26 @@ TM.ui = {
 };
 
 /* ---------- saving ---------- */
+/* one download, right now (used by the Save buttons at the end) */
 TM.download = function (text, name) {
   var blob = new Blob([text], { type: 'text/csv;charset=utf-8' }), a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  setTimeout(function () { URL.revokeObjectURL(a.href); }, 15000);
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 120000);
+};
+/* downloads during a run go one at a time with a gap between them: Safari can drop a download that
+   starts right after another one, and the last data set and the Run Log used to be saved back to back */
+TM.downloadSpaced = function (text, name) {
+  var go = function () {
+    var wait = Math.max(0, TM.lastDownloadAt + TM.SETTINGS.downloadGapMs - Date.now());
+    return TM.delay(wait).then(function () {
+      TM.lastDownloadAt = Date.now();
+      TM.download(text, name);
+      if (TM.io && TM.io.log) { TM.io.log('download started: ' + name + ' (' + Math.max(1, Math.round(text.length / 1024)) + ' KB)'); }
+    });
+  }, p = TM.downloadQueue.then(go, go);
+  TM.downloadQueue = p.then(null, function () { });
+  return p;
 };
 TM.saveFile = function (name, text) {
   if (TM.folder.on) {
@@ -55,8 +73,8 @@ TM.saveFile = function (name, text) {
       return m && m.ok ? { ok: true, mode: 'folder', name: name } : { ok: false, name: name, err: (m && m.err) || 'the file could not be written' };
     });
   }
-  try { TM.download(text, name); return Promise.resolve({ ok: true, mode: 'download', name: name }); }
-  catch (e) { return Promise.resolve({ ok: false, name: name, err: String((e && e.message) || e) }); }
+  return TM.downloadSpaced(text, name).then(function () { return { ok: true, mode: 'download', name: name }; },
+    function (e) { return { ok: false, name: name, err: String((e && e.message) || e) }; });
 };
 
 /* row counts of the last good backup of each data set (numbers only), so a much smaller capture never replaces a good file */
@@ -74,6 +92,7 @@ TM.looksTooSmall = function (id, n, last) { return !!(last && last[id] > 20 && n
 TM.saveDataset = function (ds) {
   var isLog = ds.id === 'runlog', check = !isLog && !ds.partial && !TM.isMini && TM.looksTooSmall(ds.id, ds.rows.length, TM.lastCounts());
   var base = isLog ? TM.RUNLOG : ds, name = TM.fileFor(base, { mini: TM.isMini, partial: ds.partial, check: check }), text = TM.csv.build(ds.cols, ds.rows);
+  TM.files.push({ label: ds.label, name: name, text: text });
   return TM.saveFile(name, text).then(function (r) {
     if (r.ok) {
       TM.saved.push({ label: ds.label, name: name });
@@ -83,7 +102,7 @@ TM.saveDataset = function (ds) {
       TM.unsaved.push({ label: ds.label, name: name, text: text });
       TM.ui.saved('Could not save ' + ds.label + ' automatically; a Save button will appear at the end.');
     }
-    r.check = check;
+    r.check = check; r.bytes = text.length;
     return r;
   });
 };
@@ -96,6 +115,7 @@ TM.appSelfTest = function () {
     t('normal size', TM.looksTooSmall('past', 5900, { past: 6000 }), false);
     t('no history', TM.looksTooSmall('past', 1, {}), false);
     t('tiny history is ignored', TM.looksTooSmall('past', 1, { past: 5 }), false);
+    t('download helpers exist', [typeof TM.downloadSpaced, typeof TM.download, typeof TM.delay], ['function', 'function', 'function']);
   } catch (e) { bad.push('app.js crashed in its self-check: ' + e); }
   return bad;
 };

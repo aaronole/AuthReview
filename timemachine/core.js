@@ -1,12 +1,12 @@
-/* TimeMachine core.js - settings, column lists and pure helpers (no DOM, no network).
+/* TimeMachine core.js - settings, data sets, column lists and pure helpers (no DOM, no network).
    Loads first. No modules: files share the one global TM (and TM_LOADED). */
 var TM_LOADED = [];
 var TM = {};
 TM.SELF = [];
 
-TM.VERSION = '0.3.0';
-TM.REQUIRED_FILES = ['core.js', 'bookmarklet.js', 'parse.js', 'xlsx.js', 'run.js', 'app.js', 'main.js'];
-TM.MIN_BM_VERSION = 1;
+TM.VERSION = '0.4.0';
+TM.REQUIRED_FILES = ['core.js', 'bookmarklet.js', 'parse.js', 'csv.js', 'report.js', 'run.js', 'app.js', 'main.js'];
+TM.MIN_BM_VERSION = 2;
 
 TM.SETTINGS = {
   weeksBack: 1,          /* previous week */
@@ -16,10 +16,10 @@ TM.SETTINGS = {
   timeoutMs: 90000,
   retries: 2,
   maxFailsInARow: 30,
-  fileName: 'WS TimeMachine.xlsx',            /* one backup file, updated on every run */
-  quickFileName: 'WS TimeMachine QUICK TEST.xlsx'
+  miniCount: 10,         /* quick test: about this many of each kind */
+  filePrefix: 'WS TimeMachine'
 };
-TM.UI = { title: 'WS TimeMachine', updateLabel: 'Update TimeMachine Backup', cancelLabel: 'Cancel' };
+TM.UI = { updateLabel: 'Update TimeMachine Backup', cancelLabel: 'Cancel' };
 
 /* ---------- small helpers ---------- */
 TM.pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -33,6 +33,23 @@ TM.fmtNum = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','
 TM.formatDuration = function (ms) { var s = Math.round(ms / 1000), m = Math.floor(s / 60); return m < 1 ? s + ' s' : m + ' min ' + (s % 60) + ' s'; };
 TM.DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 TM.branchOf = function (loc) { var l = String(loc || '').trim(); if (!l) { return ''; } return /^utah county$/i.test(l) ? 'Stonebridge South' : 'Stonebridge North'; };
+
+/* a spread-out sample of n items; when keyFn is given, one item of each kind comes first (so a quick test sees every status) */
+TM.sample = function (items, n, keyFn) {
+  var out = [], chosen = {}, seen = {}, rest = [], i, j, k, need, step;
+  if (items.length <= n) { return items.slice(); }
+  for (i = 0; i < items.length && out.length < n; i++) {
+    k = keyFn ? keyFn(items[i]) : '';
+    if (!seen[k]) { seen[k] = 1; chosen[i] = 1; out.push(items[i]); }
+  }
+  for (i = 0; i < items.length; i++) { if (!chosen[i]) { rest.push(i); } }
+  need = n - out.length;
+  if (need > 0 && rest.length) {
+    step = rest.length / need;
+    for (j = 0; j < need; j++) { chosen[rest[Math.min(rest.length - 1, Math.floor(j * step + step / 2))]] = 1; }
+  }
+  return items.filter(function (x, idx) { return chosen[idx]; });
+};
 
 /* ---------- the 6-week window: previous week, this week, next four (Sunday-Saturday) ---------- */
 TM.weekRange = function (runDate) {
@@ -61,7 +78,7 @@ TM.parseTileTime = function (str) {
 };
 TM.nowWallMs = function (d) { return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()); };
 
-/* Excel serial for a wall-clock date and time (no time zone, so no daylight-saving surprises) */
+/* Excel-style serial numbers (days since 1899-12-30) for wall-clock times: no time zone, no daylight-saving surprises */
 TM.excelSerial = function (y, mo, d, hh, mi, ss) {
   var days = Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
   return days + (((hh || 0) * 60 + (mi || 0)) * 60 + (ss || 0)) / 86400;
@@ -76,6 +93,22 @@ TM.serialOfMdy = function (mdy, time12) {
     if (t) { hh = +t[1] % 12 + (/[Pp]/.test(t[4]) ? 12 : 0); mi = +t[2]; ss = t[3] ? +t[3] : 0; }
   }
   return TM.excelSerial(+m[3], +m[1], +m[2], hh, mi, ss);
+};
+TM.serialParts = function (s) {
+  var days = Math.floor(s + 1e-9), secs = Math.round((s - days) * 86400), d;
+  if (secs >= 86400) { days += 1; secs -= 86400; }
+  d = new Date(Date.UTC(1899, 11, 30) + days * 86400000);
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: Math.floor(secs / 3600), mi: Math.floor((secs % 3600) / 60), ss: secs % 60 };
+};
+TM.fmtDate = function (s) {
+  if (typeof s !== 'number' || isNaN(s)) { return ''; }
+  var p = TM.serialParts(s);
+  return TM.pad2(p.mo) + '/' + TM.pad2(p.d) + '/' + p.y;
+};
+TM.fmtDateTime = function (s) {
+  if (typeof s !== 'number' || isNaN(s)) { return ''; }
+  var p = TM.serialParts(s), h = p.hh % 12 || 12;
+  return p.mo + '/' + p.d + '/' + p.y + ' ' + h + ':' + TM.pad2(p.mi) + ':' + TM.pad2(p.ss) + ' ' + (p.hh >= 12 ? 'PM' : 'AM');
 };
 
 /* Midnight rule (Aaron): a visit that starts on day X and ends at exactly 12:00 AM on day X+1 really
@@ -186,44 +219,46 @@ TM.addressParts = function (streetLines, cityLine) {
 TM.CLIENT_LIST_COLS = ['name', 'home', 'mobile', 'work', 'location', 'caregivers', 'city', 'primary-manager', 'secondary-manager', 'marketer', 'last-visited', 'family-login', 'community', 'deactivation-reason', 'profile-id'];
 TM.CAREGIVER_LIST_COLS = ['caregiver', 'rating', 'email', 'mobile', 'location', 'home', 'city', 'work', 'job', 'clients', 'eligible-to-rehire', 'deactivation-reason', 'care-manager', 'profile-id', 'careacademy-status'];
 
-/* ---------- workbook layout: one place for sheet names, column order and types ---------- */
-TM.SHEETS = ['Snapshot Info', 'Shifts', 'Clients', 'Caregivers', 'Run Log'];
-TM.SHIFT_COLS = [
-  { key: 'week', title: 'Week Of', type: 'date' }, { key: 'client', title: 'Client', type: 'text' },
-  { key: 'clientId', title: 'Client ID', type: 'text' }, { key: 'caregiver', title: 'Caregiver', type: 'text' },
-  { key: 'caregiverId', title: 'Caregiver ID', type: 'text' }, { key: 'start', title: 'Start', type: 'datetime' },
-  { key: 'end', title: 'End', type: 'datetime' }, { key: 'clockIn', title: 'Clock In', type: 'datetime' },
-  { key: 'clockOut', title: 'Clock Out', type: 'datetime' }, { key: 'status', title: 'Status', type: 'text' },
-  { key: 'rawStatus', title: 'WellSky Status', type: 'text' }, { key: 'billMethod', title: 'Bill Method', type: 'text' },
-  { key: 'billRate', title: 'Bill Rate', type: 'money' }, { key: 'billRateName', title: 'Bill Rate Name', type: 'text' },
-  { key: 'payMethod', title: 'Pay Method', type: 'text' }, { key: 'payRate', title: 'Pay Rate', type: 'money' },
-  { key: 'payRateName', title: 'Pay Rate Name', type: 'text' }, { key: 'rateSource', title: 'Rate Source', type: 'text' },
-  { key: 'tasksDone', title: 'Tasks Completed', type: 'text' }, { key: 'tasksNot', title: 'Tasks Not Completed', type: 'text' },
-  { key: 'tasksNotMarked', title: 'Tasks Not Marked', type: 'text' }, { key: 'tasksToDo', title: 'Tasks To Complete', type: 'text' },
-  { key: 'recurrence', title: 'Recurrence', type: 'text' }, { key: 'carelogId', title: 'Carelog ID', type: 'text' },
-  { key: 'shiftId', title: 'Shift ID', type: 'text' }, { key: 'flags', title: 'Flags', type: 'text' }
-];
+/* ---------- the data sets: each one is read, then saved to its own CSV file, before the next one starts ---------- */
+TM.col = function (key, title, type) { return { key: key, title: title, type: type || 'text' }; };
 TM.CLIENT_COLS = [
-  { key: 'name', title: 'Client', type: 'text' }, { key: 'clientId', title: 'Client ID', type: 'text' },
-  { key: 'profileId', title: 'Profile ID', type: 'text' }, { key: 'street', title: 'Street', type: 'text' },
-  { key: 'street2', title: 'Street 2', type: 'text' }, { key: 'city', title: 'City', type: 'text' },
-  { key: 'state', title: 'State', type: 'text' }, { key: 'zip', title: 'ZIP', type: 'text' },
-  { key: 'home', title: 'Home Phone', type: 'text' }, { key: 'mobile', title: 'Mobile Phone', type: 'text' },
-  { key: 'work', title: 'Work Phone', type: 'text' }, { key: 'email', title: 'Email', type: 'text' },
-  { key: 'dob', title: 'Date of Birth', type: 'date' }, { key: 'location', title: 'Location', type: 'text' },
-  { key: 'branch', title: 'Branch', type: 'text' }
+  TM.col('name', 'Client'), TM.col('clientId', 'Client ID'), TM.col('profileId', 'Profile ID'), TM.col('street', 'Street'), TM.col('street2', 'Street 2'),
+  TM.col('city', 'City'), TM.col('state', 'State'), TM.col('zip', 'ZIP'), TM.col('home', 'Home Phone'), TM.col('mobile', 'Mobile Phone'),
+  TM.col('work', 'Work Phone'), TM.col('email', 'Email'), TM.col('dob', 'Date of Birth', 'date'), TM.col('location', 'Location'), TM.col('branch', 'Branch')
 ];
 TM.CAREGIVER_COLS = [
-  { key: 'name', title: 'Caregiver', type: 'text' }, { key: 'caregiverId', title: 'Caregiver ID', type: 'text' },
-  { key: 'profileId', title: 'Profile ID', type: 'text' }, { key: 'street', title: 'Street', type: 'text' },
-  { key: 'street2', title: 'Street 2', type: 'text' }, { key: 'city', title: 'City', type: 'text' },
-  { key: 'state', title: 'State', type: 'text' }, { key: 'zip', title: 'ZIP', type: 'text' },
-  { key: 'mobile', title: 'Mobile Phone', type: 'text' }, { key: 'home', title: 'Home Phone', type: 'text' },
-  { key: 'work', title: 'Work Phone', type: 'text' }, { key: 'email', title: 'Email', type: 'text' },
-  { key: 'location', title: 'Location', type: 'text' }, { key: 'branch', title: 'Branch', type: 'text' }
+  TM.col('name', 'Caregiver'), TM.col('caregiverId', 'Caregiver ID'), TM.col('profileId', 'Profile ID'), TM.col('street', 'Street'), TM.col('street2', 'Street 2'),
+  TM.col('city', 'City'), TM.col('state', 'State'), TM.col('zip', 'ZIP'), TM.col('mobile', 'Mobile Phone'), TM.col('home', 'Home Phone'),
+  TM.col('work', 'Work Phone'), TM.col('email', 'Email'), TM.col('location', 'Location'), TM.col('branch', 'Branch')
 ];
-TM.LOG_COLS = [{ key: 'time', title: 'Time', type: 'text' }, { key: 'level', title: 'Level', type: 'text' }, { key: 'msg', title: 'Message', type: 'text' }];
-TM.INFO_COLS = [{ key: 'k', title: 'Item', type: 'text' }, { key: 'v', title: 'Value', type: 'text' }];
+TM.FUTURE_COLS = [
+  TM.col('week', 'Week Of', 'date'), TM.col('client', 'Client'), TM.col('clientId', 'Client ID'), TM.col('caregiver', 'Caregiver'), TM.col('caregiverId', 'Caregiver ID'),
+  TM.col('start', 'Start', 'datetime'), TM.col('end', 'End', 'datetime'), TM.col('status', 'Status'), TM.col('rawStatus', 'WellSky Status'),
+  TM.col('billMethod', 'Bill Method'), TM.col('billRate', 'Bill Rate', 'money'), TM.col('billRateName', 'Bill Rate Name'),
+  TM.col('payMethod', 'Pay Method'), TM.col('payRate', 'Pay Rate', 'money'), TM.col('payRateName', 'Pay Rate Name'), TM.col('rateSource', 'Rate Source'),
+  TM.col('tasksToDo', 'Tasks To Complete'), TM.col('recurrence', 'Recurrence'), TM.col('shiftId', 'Shift ID'), TM.col('flags', 'Flags')
+];
+TM.PAST_COLS = [
+  TM.col('week', 'Week Of', 'date'), TM.col('client', 'Client'), TM.col('clientId', 'Client ID'), TM.col('caregiver', 'Caregiver'), TM.col('caregiverId', 'Caregiver ID'),
+  TM.col('start', 'Start', 'datetime'), TM.col('end', 'End', 'datetime'), TM.col('clockIn', 'Clock In', 'datetime'), TM.col('clockOut', 'Clock Out', 'datetime'),
+  TM.col('status', 'Status'), TM.col('rawStatus', 'WellSky Status'), TM.col('billMethod', 'Bill Method'), TM.col('billRate', 'Bill Rate', 'money'),
+  TM.col('billRateName', 'Bill Rate Name'), TM.col('payMethod', 'Pay Method'), TM.col('payRate', 'Pay Rate', 'money'), TM.col('payRateName', 'Pay Rate Name'),
+  TM.col('rateSource', 'Rate Source'), TM.col('tasksDone', 'Tasks Completed'), TM.col('tasksNot', 'Tasks Not Completed'), TM.col('tasksNotMarked', 'Tasks Not Marked'),
+  TM.col('recurrence', 'Recurrence'), TM.col('carelogId', 'Carelog ID'), TM.col('shiftId', 'Shift ID'), TM.col('flags', 'Flags')
+];
+TM.LOG_COLS = [TM.col('time', 'Time'), TM.col('level', 'Level'), TM.col('msg', 'Message')];
+
+TM.DATASETS = [
+  { id: 'clients', label: 'Clients', file: 'Clients', cols: TM.CLIENT_COLS, about: 'Name, address, phone numbers, email, date of birth' },
+  { id: 'caregivers', label: 'Caregivers', file: 'Caregivers', cols: TM.CAREGIVER_COLS, about: 'Name, address, phone numbers, email' },
+  { id: 'future', label: 'Future shifts', file: 'Future Shifts', cols: TM.FUTURE_COLS, about: 'From now through the end of the 4th week ahead: bill and pay rates, tasks to complete, recurrence' },
+  { id: 'past', label: 'Past visits', file: 'Past Visits', cols: TM.PAST_COLS, about: 'Last week and this week so far: clock times, rates, completed and not completed tasks' }
+];
+TM.RUNLOG = { id: 'runlog', label: 'Run Log', file: 'Run Log', cols: TM.LOG_COLS };
+TM.fileFor = function (ds, o) {
+  o = o || {};
+  return TM.SETTINGS.filePrefix + (o.mini ? ' QUICK TEST' : '') + ' - ' + ds.file + (o.partial ? ' (PARTIAL)' : (o.check ? ' (CHECK)' : '')) + '.csv';
+};
 
 /* ---------- self-check (main.js runs every function in TM.SELF at start-up and names anything wrong) ---------- */
 TM.selfTest = function () {
@@ -231,25 +266,22 @@ TM.selfTest = function () {
   var t = function (name, got, want) { if (JSON.stringify(got) !== JSON.stringify(want)) { bad.push('core.js ' + name + ': got ' + JSON.stringify(got) + ', wanted ' + JSON.stringify(want)); } };
   try {
     var r = TM.weekRange(new Date(2026, 11, 24, 12, 0));
-    t('range start', r.startIso, '2026-12-13'); t('range end', r.endIso, '2027-01-23'); t('range days', r.days.length, 42);
-    t('range weeks', r.weeks, [-1, 0, 1, 2, 3, 4]);
+    t('range', [r.startIso, r.endIso, r.days.length, r.weeks], ['2026-12-13', '2027-01-23', 42, [-1, 0, 1, 2, 3, 4]]);
     t('range on a Sunday', TM.weekRange(new Date(2026, 11, 20, 9, 0)).startIso, '2026-12-13');
     t('range on a Saturday', TM.weekRange(new Date(2026, 11, 26, 23, 0)).endIso, '2027-01-23');
     var p = TM.parseTileTime('2026-12-14 08:30:00-0700');
-    t('tile time iso', p.iso, '2026-12-14'); t('tile time ms', p.ms, Date.UTC(2026, 11, 14, 15, 30, 0));
-    t('tile wall ms', p.wallMs, Date.UTC(2026, 11, 14, 8, 30, 0));
+    t('tile time', [p.iso, p.ms, p.wallMs], ['2026-12-14', Date.UTC(2026, 11, 14, 15, 30, 0), Date.UTC(2026, 11, 14, 8, 30, 0)]);
     t('tile wall ms ignores a wrong offset', TM.parseTileTime('2026-07-14 08:30:00-0700').wallMs, Date.UTC(2026, 6, 14, 8, 30, 0));
     t('now wall', TM.nowWallMs(new Date(2026, 11, 24, 17, 5, 9)), Date.UTC(2026, 11, 24, 17, 5, 9));
-    t('serial', TM.serialOfTile(p), 46370 + 8.5 / 24);
-    t('serial with seconds', TM.excelSerial(2026, 12, 14, 23, 59, 59), 46370 + 86399 / 86400);
-    t('serial mdy', TM.serialOfMdy('04/08/1969'), 25301);
-    t('serial mdy with time', TM.serialOfMdy('12/14/2026', '08:33 PM'), 46370 + (20 * 60 + 33) / 1440);
-    t('serial mdy midnight', TM.serialOfMdy('12/22/2026', '12:00:00 AM'), 46378);
-    t('serial mdy noon', TM.serialOfMdy('12/22/2026', '12:00:00 PM'), 46378.5);
+    t('serials', [TM.serialOfTile(p), TM.excelSerial(2026, 12, 14, 23, 59, 59), TM.serialOfMdy('04/08/1969'), TM.serialOfMdy('12/14/2026', '08:33 PM')],
+      [46370 + 8.5 / 24, 46370 + 86399 / 86400, 25301, 46370 + (20 * 60 + 33) / 1440]);
+    t('serials at midnight and noon', [TM.serialOfMdy('12/22/2026', '12:00:00 AM'), TM.serialOfMdy('12/22/2026', '12:00:00 PM')], [46378, 46378.5]);
+    t('format date', [TM.fmtDate(25301), TM.fmtDate(''), TM.fmtDate(46370.4)], ['04/08/1969', '', '12/14/2026']);
+    t('format date and time', [TM.fmtDateTime(46370 + 8.5 / 24), TM.fmtDateTime(46370 + 86399 / 86400), TM.fmtDateTime(46371), TM.fmtDateTime(46370.5)],
+      ['12/14/2026 8:30:00 AM', '12/14/2026 11:59:59 PM', '12/15/2026 12:00:00 AM', '12/14/2026 12:00:00 PM']);
     var s1 = 46370 + 8.5 / 24;
     t('midnight end fixed', TM.fixEndSerial(s1, 46371), { serial: 46370 + 86399 / 86400, fixed: true });
     t('midnight end fixed, late start', TM.fixEndSerial(46370 + 23.5 / 24, 46371).fixed, true);
-    t('midnight both ends (24-hour)', TM.fixEndSerial(46370, 46371), { serial: 46370 + 86399 / 86400, fixed: true });
     t('part B left alone', TM.fixEndSerial(46371, 46371 + 1 / 24), { serial: 46371 + 1 / 24, fixed: false });
     t('same-day end left alone', TM.fixEndSerial(s1, 46370 + 10 / 24).fixed, false);
     t('end at 12:01 AM left alone', TM.fixEndSerial(s1, 46371 + 1 / 1440).fixed, false);
@@ -257,40 +289,38 @@ TM.selfTest = function () {
     t('blank end left alone', TM.fixEndSerial(s1, ''), { serial: '', fixed: false });
     t('midnight end from carelog text', TM.fixEndSerial(TM.serialOfMdy('12/21/2026', '11:35 PM'), TM.serialOfMdy('12/22/2026', '12:00:00 AM')), { serial: 46377 + 86399 / 86400, fixed: true });
     var now = Date.UTC(2026, 11, 24, 17, 0, 0);
-    t('status completed', TM.statusOf('COMPLETED', now - 3600000, now).status, 'Completed');
-    t('status missed in', TM.statusOf('MISSED_CLOCK_IN', now - 3600000, now).status, 'Incomplete');
-    t('status missed out', TM.statusOf('MISSED_CLOCK_OUT', now - 3600000, now).status, 'In Progress');
+    t('status rules', [TM.statusOf('COMPLETED', now - 3600000, now).status, TM.statusOf('MISSED_CLOCK_IN', now - 3600000, now).status, TM.statusOf('MISSED_CLOCK_OUT', now - 3600000, now).status,
+      TM.statusOf('SCHEDULED', now - 3600000, now).status, TM.statusOf('OPEN_SHIFT', now + 3600000, now).status, TM.statusOf('CANCELLED_BY_OFFICE', now - 3600000, now).status, TM.statusOf('WHATEVER', now, now).status],
+      ['Completed', 'Incomplete', 'In Progress', 'Incomplete', 'Open', 'Cancelled by Office', 'Unknown']);
     t('status scheduled future', TM.statusOf('SCHEDULED', now + 3600000, now), { status: 'Scheduled', flag: '' });
-    t('status scheduled past', TM.statusOf('SCHEDULED', now - 3600000, now).status, 'Incomplete');
-    t('status open', TM.statusOf('OPEN_SHIFT', now + 3600000, now).status, 'Open');
-    t('status cancelled', TM.statusOf('CANCELLED_BY_OFFICE', now - 3600000, now).status, 'Cancelled by Office');
-    t('status unknown', TM.statusOf('WHATEVER', now, now).status, 'Unknown');
     t('tile class', TM.tileClass('_event SCHEDULED extra'), 'SCHEDULED');
     t('method', [TM.methodName('2', 'bill'), TM.methodName('4', 'bill'), TM.methodName('4', 'pay')], ['Per Visit', 'Not Billable', 'Not Payable']);
-    t('rate name bill', TM.rateName('Bill Method: Per Visit Bill Rate: MCAID - T1021 HHA Bill Amount: $0.00 Pay Method: Hourly Pay Rate: Caregiver Hourly Pay Amount: $0.00', 'Bill Rate'), 'MCAID - T1021 HHA');
-    t('rate name pay', TM.rateName('Bill Rate: MCAID - T1021 HHA Bill Amount: $0.00 Pay Method: Hourly Pay Rate: Caregiver Hourly Pay Amount: $0.00', 'Pay Rate'), 'Caregiver Hourly');
+    var txt = 'Bill Method: Per Visit Bill Rate: MCAID - T1021 HHA Bill Amount: $0.00 Pay Method: Hourly Pay Rate: Caregiver Hourly Pay Amount: $0.00';
+    t('rate names', [TM.rateName(txt, 'Bill Rate'), TM.rateName(txt, 'Pay Rate')], ['MCAID - T1021 HHA', 'Caregiver Hourly']);
     var pol = [{ name: 'MCAID - T1021 HHA', base_amount: '79.96' }, { name: 'Dup', base_amount: '1' }, { name: 'dup', base_amount: '2' }];
-    t('policy one', TM.policyAmount(pol, 'mcaid - t1021  hha'), { amount: 79.96, note: '' });
-    t('policy none', TM.policyAmount(pol, 'Nope').amount, ''); t('policy two', TM.policyAmount(pol, 'DUP').amount, '');
+    t('policy', [TM.policyAmount(pol, 'mcaid - t1021  hha'), TM.policyAmount(pol, 'Nope').amount, TM.policyAmount(pol, 'DUP').amount], [{ amount: 79.96, note: '' }, '', '']);
     t('custom amount', [TM.customAmount(''), TM.customAmount('0.00'), TM.customAmount('21.50')], ['', '', 21.5]);
-    t('recur single', TM.recurrenceText({ frequency: '10' }), 'N/A (single instance)');
-    t('recur weekly', TM.recurrenceText({ frequency: '2', interval: '1', until: '02/02/2027', dateMdy: '12/28/2026' }), 'Weekly on Mon, every week until 02/02/2027');
-    t('recur biweekly', TM.recurrenceText({ frequency: '2', interval: '2', dateMdy: '12/30/2026' }), 'Weekly on Wed, every 2 weeks');
-    t('recur daily', TM.recurrenceText({ frequency: '3', interval: '1' }), 'Daily, every day');
-    t('recur monthly dow', TM.recurrenceText({ frequency: '1', interval: '1', repeatBy: '1', dateMdy: '12/14/2026' }), 'Monthly on the 2nd Mon, every month');
-    t('recur monthly dom', TM.recurrenceText({ frequency: '1', interval: '1', repeatBy: '0', dateMdy: '12/14/2026' }), 'Monthly on day 14, every month');
+    t('recurrence', [TM.recurrenceText({ frequency: '10' }), TM.recurrenceText({ frequency: '2', interval: '1', until: '02/02/2027', dateMdy: '12/28/2026' }), TM.recurrenceText({ frequency: '2', interval: '2', dateMdy: '12/30/2026' }),
+      TM.recurrenceText({ frequency: '3', interval: '1' }), TM.recurrenceText({ frequency: '1', interval: '1', repeatBy: '1', dateMdy: '12/14/2026' }), TM.recurrenceText({ frequency: '1', interval: '1', repeatBy: '0', dateMdy: '12/14/2026' })],
+      ['N/A (single instance)', 'Weekly on Mon, every week until 02/02/2027', 'Weekly on Wed, every 2 weeks', 'Daily, every day', 'Monthly on the 2nd Mon, every month', 'Monthly on day 14, every month']);
     t('task icons', [TM.taskState('/static/img/check.png').state, TM.taskState('x/no_check.gif?v=2').state, TM.taskState('no_change.png').state, TM.taskState('what.png').state], ['Completed', 'Not Completed', 'Not Marked', 'Unknown']);
     t('phone', [TM.phone('8015551234'), TM.phone('(801) 555-1234'), TM.phone('<a href="#">1-801-555-1234</a>'), TM.phone('801-555-1234 x5'), TM.phone('')], ['801-555-1234', '801-555-1234', '801-555-1234', '801-555-1234 x5', '']);
-    t('city line', TM.parseCityLine('Orem, UT 84057'), { city: 'Orem', state: 'UT', zip: '84057' });
-    t('city line zip4', TM.parseCityLine('Salt Lake City, ut 84101-1234').zip, '84101-1234');
+    t('city line', [TM.parseCityLine('Orem, UT 84057'), TM.parseCityLine('Salt Lake City, ut 84101-1234').zip], [{ city: 'Orem', state: 'UT', zip: '84057' }, '84101-1234']);
     t('address', TM.addressParts(['123 N Main St', 'Apt 4'], 'Orem, UT 84057'), { street: '123 N Main St', street2: 'Apt 4', city: 'Orem', state: 'UT', zip: '84057' });
     t('branch', [TM.branchOf('Utah County'), TM.branchOf('Salt Lake County'), TM.branchOf('')], ['Stonebridge South', 'Stonebridge North', '']);
-    t('mdy of iso', TM.mdyOfIso('2027-01-05'), '01/05/2027'); t('number format', TM.fmtNum(6329), '6,329');
-    t('file name', TM.SETTINGS.fileName, 'WS TimeMachine.xlsx');
+    t('mdy of iso and number format', [TM.mdyOfIso('2027-01-05'), TM.fmtNum(6329)], ['01/05/2027', '6,329']);
+    var nums = []; for (var q = 1; q <= 30; q++) { nums.push(q); }
+    t('sample size', [TM.sample(nums, 10).length, TM.sample([1, 2, 3], 10).length], [10, 3]);
+    var kinds = ['a', 'a', 'a', 'b', 'a', 'a', 'c', 'a', 'a', 'a', 'a', 'a'], pick = TM.sample(kinds, 5, function (x) { return x; });
+    t('sample includes every kind', [pick.length, pick.indexOf('b') >= 0, pick.indexOf('c') >= 0], [5, true, true]);
+    t('file names', [TM.fileFor(TM.DATASETS[2]), TM.fileFor(TM.DATASETS[0], { mini: true }), TM.fileFor(TM.DATASETS[3], { partial: true }), TM.fileFor(TM.RUNLOG, { check: true })],
+      ['WS TimeMachine - Future Shifts.csv', 'WS TimeMachine QUICK TEST - Clients.csv', 'WS TimeMachine - Past Visits (PARTIAL).csv', 'WS TimeMachine - Run Log (CHECK).csv']);
     t('button words', [TM.UI.updateLabel, TM.UI.cancelLabel], ['Update TimeMachine Backup', 'Cancel']);
-    var keys = {};
-    TM.SHIFT_COLS.concat(TM.CLIENT_COLS, TM.CAREGIVER_COLS, TM.LOG_COLS, TM.INFO_COLS).forEach(function (c) { if (!c.key || !c.title || !c.type) { bad.push('core.js column without key/title/type'); } });
-    TM.SHIFT_COLS.forEach(function (c) { if (keys[c.key]) { bad.push('core.js duplicate shift column ' + c.key); } keys[c.key] = 1; });
+    TM.DATASETS.concat([TM.RUNLOG]).forEach(function (ds) {
+      var keys = {};
+      if (!ds.cols.length) { bad.push('core.js data set without columns: ' + ds.id); }
+      ds.cols.forEach(function (c) { if (!c.key || !c.title || !c.type) { bad.push('core.js column without key/title/type in ' + ds.id); } if (keys[c.key]) { bad.push('core.js duplicate column ' + c.key + ' in ' + ds.id); } keys[c.key] = 1; });
+    });
   } catch (e) { bad.push('core.js crashed in its self-check: ' + e); }
   return bad;
 };

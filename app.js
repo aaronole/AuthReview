@@ -4,7 +4,8 @@
 (function () {
   'use strict';
   var TOOLS = [
-    {
+    { id: 'timemachine', name: 'WS TimeMachine', tagline: 'Back up the schedule, clients and caregivers to one Excel file.', path: 'timemachine/', points: ['Reads only. Never changes WellSky', 'Updates one file: WS TimeMachine.xlsx', 'Previous week, this week and the next 4 weeks'] }
+     {
       id: 'auth',
       name: 'SB Auth Review',
       tagline: 'Pre-billing authorization check',

@@ -47,11 +47,12 @@ TM.report = function (res) {
   }
 
   (res.datasets || []).forEach(function (d) {
-    var rows = d.rows, n = rows.length, cols = d.cols, i, chunk, pieces;
-    add('--- ' + d.label + ': ' + n + ' rows' + (d.partial ? ' (PARTIAL: ' + d.reason + ')' : '') + (d.saveResult ? ' | save: ' + (d.saveResult.ok === false ? 'FAILED' : 'ok') : ''));
+    var rows = d.rows, n = rows.length, cols = d.cols, i, chunk, pieces, sr = d.saveResult, saveTxt = '';
+    if (sr) { saveTxt = sr.ok === false ? 'FAILED' : 'ok' + (sr.bytes ? ' (' + Math.max(1, Math.round(sr.bytes / 1024)) + ' KB)' : ''); }
+    add('--- ' + d.label + ': ' + n + ' rows' + (d.partial ? ' (PARTIAL: ' + d.reason + ')' : '') + (sr ? ' | save: ' + saveTxt : ''));
     pieces = cols.map(function (c) { return c.title + ' ' + filled(rows, c.key) + '/' + n; });
     for (i = 0; i < pieces.length; i += 7) { add('  filled: ' + pieces.slice(i, i + 7).join(', ')); }
-    ['status', 'rawStatus', 'billMethod', 'payMethod', 'rateSource', 'branch', 'state'].forEach(function (k) {
+    ['status', 'rawStatus', 'billMethod', 'payMethod', 'rateSource', 'location', 'branch', 'state'].forEach(function (k) {
       var has = cols.some(function (c) { return c.key === k; });
       if (has) { chunk = hist(rows, k); if (chunk) { add('  ' + k + ': ' + chunk); } }
     });
@@ -87,11 +88,14 @@ TM.reportSelfTest = function () {
   var bad = [];
   try {
     var rows = [{ name: 'Someone', status: 'Scheduled', billRate: 79.96, start: 46370.4, end: 46370.45, caregiverId: '9', billMethod: 'Per Visit' }, { name: 'Other', status: 'Open', start: 46371, end: 46371.1 }];
-    var lines = TM.report({ mini: true, datasets: [{ id: 'future', label: 'Future shifts', cols: TM.FUTURE_COLS, rows: rows, partial: false, reason: '', flags: [{ text: 'a flag', n: 2, ex: ['5'] }] }],
+    var lines = TM.report({ mini: true, datasets: [{ id: 'future', label: 'Future shifts', cols: TM.FUTURE_COLS, rows: rows, partial: false, reason: '', flags: [{ text: 'a flag', n: 2, ex: ['5'] }], saveResult: { ok: true, bytes: 20480 } }],
       stats: { 'shift form': { n: 2, ms: 2000, max: 1500 } }, full: { future: { tiles: 100, visitForms: 0, taskLogs: 0, shiftForms: 80, lookups: 30 } }, requests: 2, failures: 0, elapsedMs: 5000 });
     var text = lines.join('\n');
     if (text.indexOf('QUICK TEST REPORT') < 0 || text.indexOf('Future shifts: 2 rows') < 0 || text.indexOf('TOTAL: about') < 0 || text.indexOf('flag: a flag (2)') < 0) { bad.push('report.js: the report is missing a section'); }
+    if (text.indexOf('save: ok (20 KB)') < 0) { bad.push('report.js: the report does not show the saved file size'); }
     if (text.indexOf('Someone') >= 0 || text.indexOf('Other') >= 0) { bad.push('report.js: a name leaked into the report'); }
+    var cl = TM.report({ datasets: [{ id: 'clients', label: 'Clients', cols: TM.CLIENT_COLS, rows: [{ name: 'X', location: 'Stonebridge South', branch: 'Stonebridge South' }, { name: 'Y', location: 'Stonebridge North', branch: 'Stonebridge North' }], partial: false, reason: '', flags: [] }], stats: {}, requests: 0, failures: 0, elapsedMs: 0 }).join('\n');
+    if (cl.indexOf('location: Stonebridge South x1, Stonebridge North x1') < 0) { bad.push('report.js: the report does not list the Location values'); }
   } catch (e) { bad.push('report.js crashed in its self-check: ' + e); }
   return bad;
 };

@@ -10,44 +10,63 @@
 <link rel="stylesheet" href="tm.css">
 </head>
 <body class="tm-body">
-<header class="tm-head">
-  <span class="tm-logo"><img src="../favicon.png" alt=""></span>
-  <span class="tm-head-title">WS TimeMachine</span>
-</header>
-<main class="tm-main">
-  <div id="tm-problem" class="tm-problem" hidden></div>
+<div id="tm-shell" class="tm-shell">
+  <header class="tm-head">
+    <span class="tm-logo"><img src="../favicon.png" alt=""></span>
+    <span class="tm-head-text">
+      <span class="tm-head-title">WS TimeMachine</span>
+      <span class="tm-head-sub">WellSky backup</span>
+    </span>
+    <button id="tm-close" class="tm-close" type="button" hidden>Close &times;</button>
+  </header>
+  <main class="tm-main">
+    <div id="tm-problem" class="tm-problem" hidden></div>
 
-  <section id="tm-install" class="tm-card" hidden>
-    <h2>Install</h2>
-    <p>Drag this button to your bookmarks bar. Then open WellSky, log in, and click the bookmark.</p>
-    <p class="tm-center"><a id="bookmarklet" class="bookmarklet" href="#">WS TimeMachine</a></p>
-    <p class="tm-small">TimeMachine reads your schedule, clients and caregivers from WellSky and saves them to one Excel file
-      (<strong>WS TimeMachine.xlsx</strong>) as a backup. It only reads; it never changes anything in WellSky.
-      The file contains client and caregiver information, so keep it on this computer.</p>
-  </section>
+    <section id="tm-install" class="tm-card" hidden>
+      <h2>Install</h2>
+      <p>Drag this button to your bookmarks bar. Then open WellSky, log in, and click the bookmark.</p>
+      <p class="tm-center"><a id="bookmarklet" class="bookmarklet" href="#">WS TimeMachine</a></p>
+      <p class="tm-small">TimeMachine reads your clients, caregivers and schedule from WellSky and saves each one to its own CSV file
+        (for example <strong>WS TimeMachine - Clients.csv</strong>). It only reads; it never changes anything in WellSky.
+        The files contain client and caregiver information, so keep them on this computer.</p>
+    </section>
 
-  <section id="tm-app" class="tm-card" hidden>
-    <div class="tm-row">
-      <span id="tm-state" class="tm-state">Connecting to WellSky&hellip;</span>
-      <button id="tm-cancel-link" class="tm-link" type="button" hidden>Cancel</button>
-    </div>
-    <div class="tm-bar"><div id="tm-fill" class="tm-fill"></div></div>
-    <div id="tm-line" class="tm-line"></div>
-    <div id="tm-actions" class="tm-actions"></div>
-  </section>
-</main>
+    <section id="tm-choose" class="tm-card" hidden>
+      <h2>What would you like to back up?</h2>
+      <label class="tm-check tm-all"><input type="checkbox" id="tm-all"><span>Select all</span></label>
+      <label class="tm-check"><input type="checkbox" id="tm-ds-clients"><span>Clients<small>Name, address, phone numbers, email, date of birth</small></span></label>
+      <label class="tm-check"><input type="checkbox" id="tm-ds-caregivers"><span>Caregivers<small>Name, address, phone numbers, email</small></span></label>
+      <label class="tm-check"><input type="checkbox" id="tm-ds-future"><span>Future shifts<small>From now through the end of the 4th week ahead: rates, tasks to complete, recurrence</small></span></label>
+      <label class="tm-check"><input type="checkbox" id="tm-ds-past"><span>Past visits<small>Last week and this week so far: clock times, rates, completed tasks</small></span></label>
+      <label class="tm-check tm-quick"><input type="checkbox" id="tm-mini"><span>Quick test<small>About 10 of each, saved as separate &ldquo;QUICK TEST&rdquo; files. Prints a short report in the browser console.</small></span></label>
+      <div id="tm-choose-actions" class="tm-actions"></div>
+    </section>
+
+    <section id="tm-run" class="tm-card" hidden>
+      <div class="tm-row">
+        <span id="tm-state" class="tm-state">Starting&hellip;</span>
+        <button id="tm-cancel-link" class="tm-link" type="button" hidden>Cancel</button>
+      </div>
+      <div class="tm-bar"><div id="tm-fill" class="tm-fill"></div></div>
+      <div id="tm-line" class="tm-line"></div>
+      <div id="tm-saved" class="tm-saved" hidden></div>
+      <div id="tm-actions" class="tm-actions"></div>
+    </section>
+  </main>
+</div>
 
 <script src="core.js"></script>
 <script src="bookmarklet.js"></script>
 <script src="parse.js"></script>
-<script src="xlsx.js"></script>
+<script src="csv.js"></script>
+<script src="report.js"></script>
 <script src="run.js"></script>
 <script src="app.js"></script>
 <script src="main.js"></script>
 <script>
 /* if any file above failed to load, say which one (main.js does a deeper check when it can run) */
 (function () {
-  var need = ['core.js', 'bookmarklet.js', 'parse.js', 'xlsx.js', 'run.js', 'app.js', 'main.js'];
+  var need = ['core.js', 'bookmarklet.js', 'parse.js', 'csv.js', 'report.js', 'run.js', 'app.js', 'main.js'];
   var have = (typeof TM_LOADED !== 'undefined') ? TM_LOADED : [];
   var miss = need.filter(function (f) { return have.indexOf(f) < 0; });
   if (miss.length) {

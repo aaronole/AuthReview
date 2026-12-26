@@ -4,7 +4,7 @@ var TM_LOADED = [];
 var TM = {};
 TM.SELF = [];
 
-TM.VERSION = '0.4.0';
+TM.VERSION = '0.4.1';
 TM.REQUIRED_FILES = ['core.js', 'bookmarklet.js', 'parse.js', 'csv.js', 'report.js', 'run.js', 'app.js', 'main.js'];
 TM.MIN_BM_VERSION = 2;
 
@@ -16,7 +16,8 @@ TM.SETTINGS = {
   timeoutMs: 90000,
   retries: 2,
   maxFailsInARow: 30,
-  miniCount: 10,         /* quick test: about this many of each kind */
+  miniCount: 5,         /* quick test: about this many of each kind */
+  downloadGapMs: 2500,   /* Safari can drop a download that follows another one too quickly, so downloads are spaced out */
   filePrefix: 'WS TimeMachine'
 };
 TM.UI = { updateLabel: 'Update TimeMachine Backup', cancelLabel: 'Cancel' };
@@ -32,7 +33,16 @@ TM.uniq = function (a) { var seen = {}, out = []; a.forEach(function (x) { var k
 TM.fmtNum = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); };
 TM.formatDuration = function (ms) { var s = Math.round(ms / 1000), m = Math.floor(s / 60); return m < 1 ? s + ' s' : m + ' min ' + (s % 60) + ' s'; };
 TM.DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-TM.branchOf = function (loc) { var l = String(loc || '').trim(); if (!l) { return ''; } return /^utah county$/i.test(l) ? 'Stonebridge South' : 'Stonebridge North'; };
+
+/* WellSky's "Location" already holds the branch name (for example "Stonebridge South"), so the Branch column
+   follows it; anything else is shown exactly as WellSky has it. */
+TM.branchOf = function (loc) {
+  var l = String(loc || '').replace(/\s+/g, ' ').trim();
+  if (!l) { return ''; }
+  if (/\bnorth\b/i.test(l)) { return 'Stonebridge North'; }
+  if (/\bsouth\b/i.test(l)) { return 'Stonebridge South'; }
+  return l;
+};
 
 /* a spread-out sample of n items; when keyFn is given, one item of each kind comes first (so a quick test sees every status) */
 TM.sample = function (items, n, keyFn) {
@@ -307,7 +317,7 @@ TM.selfTest = function () {
     t('phone', [TM.phone('8015551234'), TM.phone('(801) 555-1234'), TM.phone('<a href="#">1-801-555-1234</a>'), TM.phone('801-555-1234 x5'), TM.phone('')], ['801-555-1234', '801-555-1234', '801-555-1234', '801-555-1234 x5', '']);
     t('city line', [TM.parseCityLine('Orem, UT 84057'), TM.parseCityLine('Salt Lake City, ut 84101-1234').zip], [{ city: 'Orem', state: 'UT', zip: '84057' }, '84101-1234']);
     t('address', TM.addressParts(['123 N Main St', 'Apt 4'], 'Orem, UT 84057'), { street: '123 N Main St', street2: 'Apt 4', city: 'Orem', state: 'UT', zip: '84057' });
-    t('branch', [TM.branchOf('Utah County'), TM.branchOf('Salt Lake County'), TM.branchOf('')], ['Stonebridge South', 'Stonebridge North', '']);
+    t('branch follows the location', [TM.branchOf('Stonebridge South'), TM.branchOf(' stonebridge  north '), TM.branchOf('Utah County'), TM.branchOf('')], ['Stonebridge South', 'Stonebridge North', 'Utah County', '']);
     t('mdy of iso and number format', [TM.mdyOfIso('2027-01-05'), TM.fmtNum(6329)], ['01/05/2027', '6,329']);
     var nums = []; for (var q = 1; q <= 30; q++) { nums.push(q); }
     t('sample size', [TM.sample(nums, 10).length, TM.sample([1, 2, 3], 10).length], [10, 3]);
@@ -316,6 +326,7 @@ TM.selfTest = function () {
     t('file names', [TM.fileFor(TM.DATASETS[2]), TM.fileFor(TM.DATASETS[0], { mini: true }), TM.fileFor(TM.DATASETS[3], { partial: true }), TM.fileFor(TM.RUNLOG, { check: true })],
       ['WS TimeMachine - Future Shifts.csv', 'WS TimeMachine QUICK TEST - Clients.csv', 'WS TimeMachine - Past Visits (PARTIAL).csv', 'WS TimeMachine - Run Log (CHECK).csv']);
     t('button words', [TM.UI.updateLabel, TM.UI.cancelLabel], ['Update TimeMachine Backup', 'Cancel']);
+    t('downloads are spaced out', TM.SETTINGS.downloadGapMs >= 1500, true);
     TM.DATASETS.concat([TM.RUNLOG]).forEach(function (ds) {
       var keys = {};
       if (!ds.cols.length) { bad.push('core.js data set without columns: ' + ds.id); }

@@ -1,9 +1,14 @@
-/* TimeMachine app.js - the screen (a status bar, a thin line of progress text, then two buttons) and saving. */
+/* TimeMachine app.js - the screens (choose, run) and saving each data set as its own CSV file. */
+TM.folder = { on: false, name: '' };
+TM.saved = [];
+TM.unsaved = [];
+TM.isMini = false;
+
 TM.ui = {
   el: function (id) { return document.getElementById(id); },
   show: function (which) {
-    TM.ui.el('tm-install').hidden = which !== 'install';
-    TM.ui.el('tm-app').hidden = which !== 'app';
+    ['install', 'choose', 'run'].forEach(function (k) { TM.ui.el('tm-' + k).hidden = k !== which; });
+    TM.ui.fit();
   },
   state: function (text, kind) {
     var s = TM.ui.el('tm-state'), f = TM.ui.el('tm-fill');
@@ -12,65 +17,85 @@ TM.ui = {
   },
   progress: function (frac) { TM.ui.el('tm-fill').style.width = Math.max(0, Math.min(100, Math.round(frac * 1000) / 10)) + '%'; },
   line: function (text, kind) { var l = TM.ui.el('tm-line'); l.textContent = text; l.className = 'tm-line' + (kind ? ' tm-' + kind : ''); },
-  problem: function (text) { var p = TM.ui.el('tm-problem'); p.hidden = !text; p.textContent = text || ''; },
-  /* the small Cancel link shown while the capture is running */
-  cancelLink: function (onClick) {
-    var b = TM.ui.el('tm-cancel-link');
-    b.hidden = !onClick; b.onclick = onClick || null;
-  },
-  /* defs: [{ label, kind: 'primary' | 'secondary', onClick }] */
-  buttons: function (defs) {
-    var box = TM.ui.el('tm-actions');
+  saved: function (text) { var l = TM.ui.el('tm-saved'); l.textContent = text; l.hidden = !text; TM.ui.fit(); },
+  problem: function (text) { var p = TM.ui.el('tm-problem'); p.hidden = !text; p.textContent = text || ''; TM.ui.fit(); },
+  cancelLink: function (onClick) { var b = TM.ui.el('tm-cancel-link'); b.hidden = !onClick; b.onclick = onClick || null; },
+  /* defs: [{ label, kind: 'primary' | 'secondary', onClick, disabled }] */
+  buttons: function (containerId, defs) {
+    var box = TM.ui.el(containerId);
     box.innerHTML = '';
     (defs || []).forEach(function (d) {
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'tm-btn tm-btn-' + (d.kind || 'secondary'); b.textContent = d.label; b.onclick = d.onClick;
+      if (d.disabled) { b.disabled = true; }
       box.appendChild(b);
     });
+    TM.ui.fit();
+  },
+  /* tells the bookmarklet how tall the panel should be, so it is only as big as what is on screen */
+  fit: function () {
+    if (!TM.embedded) { return; }
+    setTimeout(function () {
+      var s = TM.ui.el('tm-shell'), h = s ? s.offsetHeight : 0;
+      if (h) { TM.link.send({ tm: 1, type: 'tm-resize', height: h }); }
+    }, 40);
   }
 };
 
-TM.XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-
-TM.download = function (bytes, name) {
-  var blob = new Blob([bytes], { type: TM.XLSX_MIME }), a = document.createElement('a');
+/* ---------- saving ---------- */
+TM.download = function (text, name) {
+  var blob = new Blob([text], { type: 'text/csv;charset=utf-8' }), a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 15000);
 };
-
-/* Chrome / Edge: the bookmarklet rewrites the same file every time (after one "save as"). Safari: a normal download. */
-TM.saveBackup = function (bytes, name) {
-  var fallback = function () { TM.download(bytes, name); return { mode: 'downloaded' }; };
-  if (!TM.link.fsAccess) { return Promise.resolve(fallback()); }
-  return TM.link.call({ tm: 1, type: 'tm-save', name: name, bytes: bytes.buffer.slice(0) }, 180000).then(function (m) {
-    if (m && (m.mode === 'overwritten' || m.mode === 'picked' || m.mode === 'cancelled')) { return { mode: m.mode }; }
-    return fallback();
-  });
+TM.saveFile = function (name, text) {
+  if (TM.folder.on) {
+    return TM.link.call({ tm: 1, type: 'tm-write', name: name, text: text }, 120000).then(function (m) {
+      return m && m.ok ? { ok: true, mode: 'folder', name: name } : { ok: false, name: name, err: (m && m.err) || 'the file could not be written' };
+    });
+  }
+  try { TM.download(text, name); return Promise.resolve({ ok: true, mode: 'download', name: name }); }
+  catch (e) { return Promise.resolve({ ok: false, name: name, err: String((e && e.message) || e) }); }
 };
 
-/* counts of the last backup (numbers only, no names), used to warn about a capture that looks too small */
+/* row counts of the last good backup of each data set (numbers only), so a much smaller capture never replaces a good file */
 TM.lastCounts = function () {
-  try { return JSON.parse(localStorage.getItem('tm-last-v1') || 'null'); } catch (e) { return null; }
+  try { return JSON.parse(localStorage.getItem('tm-last-v2') || '{}') || {}; } catch (e) { return {}; }
 };
-TM.rememberCounts = function (counts) {
-  try { localStorage.setItem('tm-last-v1', JSON.stringify({ shifts: counts.shifts, clients: counts.clients, caregivers: counts.caregivers, at: new Date().toISOString() })); } catch (e) { }
+TM.rememberCount = function (id, n) {
+  var c = TM.lastCounts();
+  c[id] = n;
+  try { localStorage.setItem('tm-last-v2', JSON.stringify(c)); } catch (e) { }
 };
-TM.looksTooSmall = function (res, last) {
-  if (!last || res.quick) { return ''; }
-  if (last.shifts > 50 && res.counts.shifts < last.shifts * 0.7) { return 'This capture has ' + TM.fmtNum(res.counts.shifts) + ' shifts, but the last backup had ' + TM.fmtNum(last.shifts) + '.'; }
-  if (last.clients > 20 && res.counts.clients < last.clients * 0.8) { return 'This capture has ' + res.counts.clients + ' clients, but the last backup had ' + last.clients + '.'; }
-  return '';
+TM.looksTooSmall = function (id, n, last) { return !!(last && last[id] > 20 && n < last[id] * 0.7); };
+
+/* called by run.js as soon as one data set is finished: builds its CSV and writes it, then the next data set starts */
+TM.saveDataset = function (ds) {
+  var isLog = ds.id === 'runlog', check = !isLog && !ds.partial && !TM.isMini && TM.looksTooSmall(ds.id, ds.rows.length, TM.lastCounts());
+  var base = isLog ? TM.RUNLOG : ds, name = TM.fileFor(base, { mini: TM.isMini, partial: ds.partial, check: check }), text = TM.csv.build(ds.cols, ds.rows);
+  return TM.saveFile(name, text).then(function (r) {
+    if (r.ok) {
+      TM.saved.push({ label: ds.label, name: name });
+      if (!isLog && !ds.partial && !check && !TM.isMini) { TM.rememberCount(ds.id, ds.rows.length); }
+      TM.ui.saved('Saved so far: ' + TM.saved.map(function (s) { return s.label; }).join(', '));
+    } else {
+      TM.unsaved.push({ label: ds.label, name: name, text: text });
+      TM.ui.saved('Could not save ' + ds.label + ' automatically; a Save button will appear at the end.');
+    }
+    r.check = check;
+    return r;
+  });
 };
 
 TM.appSelfTest = function () {
   var bad = [];
   var t = function (name, got, want) { if (JSON.stringify(got) !== JSON.stringify(want)) { bad.push('app.js ' + name + ': got ' + JSON.stringify(got) + ', wanted ' + JSON.stringify(want)); } };
   try {
-    t('small capture warning', TM.looksTooSmall({ counts: { shifts: 100, clients: 250 } }, { shifts: 6000, clients: 251 }).indexOf('6,000') > 0, true);
-    t('normal capture', TM.looksTooSmall({ counts: { shifts: 5900, clients: 251 } }, { shifts: 6000, clients: 251 }), '');
-    t('no last backup', TM.looksTooSmall({ counts: { shifts: 1, clients: 1 } }, null), '');
-    t('quick test never warns', TM.looksTooSmall({ quick: true, counts: { shifts: 1, clients: 1 } }, { shifts: 6000, clients: 251 }), '');
+    t('much smaller than last time', TM.looksTooSmall('past', 100, { past: 6000 }), true);
+    t('normal size', TM.looksTooSmall('past', 5900, { past: 6000 }), false);
+    t('no history', TM.looksTooSmall('past', 1, {}), false);
+    t('tiny history is ignored', TM.looksTooSmall('past', 1, { past: 5 }), false);
   } catch (e) { bad.push('app.js crashed in its self-check: ' + e); }
   return bad;
 };
